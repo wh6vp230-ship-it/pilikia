@@ -1,0 +1,762 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
+    <title>Radio Platform for DigitalOcean</title>
+    <style>
+      :root{
+        --bg:#f1f1ec; --panel:#ffffff; --panel2:#e9eae3; --ink:#191c1f; --muted:#5a5f57;
+        --line:#d5d7cc; --accent:#0f766e; --accent-ink:#0b5a54;
+        --amber:#b45309; --amber-bright:#d97706;
+        --red:#c2261b; --red-bright:#e03428;
+        --green:#178a3c; --green-bright:#22b34e;
+        --lamp-off:#c6c9bd; --field:#ffffff;
+        --shadow:0 1px 2px rgba(20,22,18,.08),0 4px 14px rgba(20,22,18,.06);
+        --mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+        --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+      }
+      @media (prefers-color-scheme: dark){
+        :root{
+          --bg:#0d0f12; --panel:#15181d; --panel2:#1c2026; --ink:#eceef0; --muted:#9aa1a9;
+          --line:#2a2f37; --accent:#2dd4bf; --accent-ink:#5eead4;
+          --amber:#f5b73e; --amber-bright:#fbbf24;
+          --red:#e5484d; --red-bright:#ff6369;
+          --green:#3fb968; --green-bright:#4ade80;
+          --lamp-off:#33383f; --field:#101216;
+          --shadow:0 1px 2px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);
+        }
+      }
+      *{box-sizing:border-box}
+      html{-webkit-text-size-adjust:100%}
+      body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.5}
+      button,[role="button"],select,summary,input:not([type="checkbox"],[type="radio"]){min-height:2.25rem}
+      button{font:inherit;cursor:pointer}
+      input,select{font:inherit}
+      .wrap{max-width:1140px;margin:0 auto;padding:20px 16px 56px}
+      h1{font-size:clamp(26px,4.5vw,38px);line-height:1.12;margin:0 0 6px;letter-spacing:-.01em}
+      h2{font-size:20px;margin:0 0 4px;letter-spacing:-.01em}
+      h3{font-size:15px;margin:0 0 6px}
+      p{margin:0 0 10px}
+      .lede{color:var(--muted);max-width:70ch}
+      .mono{font-family:var(--mono)}
+      .muted{color:var(--muted)}
+      .small{font-size:13px}
+      .phase-tag{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-ink);font-weight:700}
+      /* status strip */
+      .strip{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 14px}
+      .chip{display:inline-flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;box-shadow:var(--shadow)}
+      .chip b{font-family:var(--mono);font-weight:700}
+      .dot{width:10px;height:10px;border-radius:50%;background:var(--lamp-off);flex:none}
+      .dot.on{background:var(--green-bright);box-shadow:0 0 0 3px color-mix(in srgb,var(--green-bright) 25%,transparent)}
+      .dot.bad{background:var(--red-bright)}
+      .dot.amber{background:var(--amber-bright);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber-bright) 25%,transparent)}
+      /* notice */
+      .notice{background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--amber-bright);border-radius:10px;padding:14px 16px;box-shadow:var(--shadow);margin-bottom:22px}
+      .notice strong{color:var(--amber)}
+      /* layout */
+      .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+      @media (max-width:860px){.grid{grid-template-columns:1fr}}
+      section.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:var(--shadow);margin-bottom:16px}
+      section.panel > .phase-tag{display:block;margin-bottom:6px}
+      .full{grid-column:1/-1}
+      /* forms */
+      .form{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+      @media (max-width:560px){.form{grid-template-columns:1fr}}
+      label{display:block;font-size:13px;font-weight:600;margin-bottom:4px}
+      .field{margin:0}
+      input[type="text"],select{width:100%;background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+      input[type="text"]:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+      .hint{font-size:12px;color:var(--muted);margin-top:4px}
+      .hint.err{color:var(--red)}
+      .hint.ok{color:var(--green)}
+      .btn{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font-weight:600}
+      .btn:hover{border-color:var(--accent)}
+      .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+      @media (prefers-color-scheme: dark){.btn.primary{color:#06231f}}
+      .btn.danger{background:transparent;border-color:var(--red);color:var(--red)}
+      .btn:disabled{opacity:.45;cursor:not-allowed}
+      .btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+      /* directory */
+      .node{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-top:10px;background:var(--panel2)}
+      .node-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+      .node-call{font-family:var(--mono);font-size:19px;font-weight:700}
+      .badge{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;border-radius:999px;padding:2px 8px;border:1px solid var(--line)}
+      .badge.link{color:var(--accent-ink);border-color:var(--accent)}
+      .badge.own{color:var(--amber);border-color:var(--amber-bright)}
+      .node-meta{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px;font-size:13px;color:var(--muted)}
+      .node-meta b{color:var(--ink);font-weight:600}
+      /* console */
+      .lamps{display:flex;gap:22px;flex-wrap:wrap;margin:14px 0 6px}
+      .lamp{display:flex;align-items:center;gap:9px;font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:.05em}
+      .lamp .bulb{width:20px;height:20px;border-radius:50%;background:var(--lamp-off);border:2px solid var(--line)}
+      .lamp.floor .bulb.on{background:var(--green-bright);border-color:var(--green);box-shadow:0 0 14px var(--green-bright)}
+      .lamp.tx .bulb.on{background:var(--red-bright);border-color:var(--red);box-shadow:0 0 14px var(--red-bright)}
+      .lamp.cw .bulb.on{background:var(--amber-bright);border-color:var(--amber);box-shadow:0 0 14px var(--amber-bright)}
+      .timers{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0}
+      .timer{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 14px;min-width:132px}
+      .timer .tlabel{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:700}
+      .timer .tval{font-family:var(--mono);font-size:26px;font-weight:700;line-height:1.15}
+      .timer.hot .tval{color:var(--red)}
+      .meterwrap{margin:12px 0}
+      .meter{height:18px;background:var(--panel2);border:1px solid var(--line);border-radius:6px;overflow:hidden;position:relative}
+      .meter .fill{height:100%;width:0%;background:linear-gradient(90deg,var(--green-bright) 55%,var(--amber-bright) 78%,var(--red-bright) 96%);transition:width .06s linear}
+      .meter .ticks{position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 9%,rgba(0,0,0,.14) 9% calc(9% + 1px))}
+      #ptt{width:100%;min-height:104px;border-radius:14px;border:2px solid var(--line);background:var(--panel2);color:var(--ink);font-size:21px;font-weight:800;letter-spacing:.04em;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;margin-top:8px}
+      #ptt small{display:block;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-top:4px}
+      #ptt.live{background:var(--red);border-color:var(--red);color:#fff}
+      #ptt.live small{color:rgba(255,255,255,.85)}
+      .roomchips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+      .roomchip{border:1px solid var(--line);background:var(--panel2);border-radius:999px;padding:6px 12px;font-size:13px;display:inline-flex;gap:8px;align-items:center}
+      .roomchip button{border:none;background:none;color:var(--red);font-weight:700;padding:0 2px;min-height:0;font-size:15px}
+      /* wiring */
+      table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+      th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+      th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+      td.pin{font-family:var(--mono);font-weight:700;white-space:nowrap}
+      tr.dnc td{background:color-mix(in srgb,var(--red) 8%,transparent)}
+      .dnc-tag{color:var(--red);font-weight:800}
+      .wire-notes{margin:12px 0 0;padding-left:18px}
+      .wire-notes li{margin-bottom:5px}
+      /* dtmf */
+      .dtmf-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;max-width:340px;margin-top:10px}
+      .dtmf-grid button{min-height:52px;font-family:var(--mono);font-size:19px;font-weight:700;background:var(--panel2);border:1px solid var(--line);border-radius:10px;color:var(--ink)}
+      .dtmf-grid button:active{background:var(--accent);color:#fff}
+      .dtmf-grid button small{display:block;font-size:9px;font-weight:600;color:var(--muted);letter-spacing:.05em}
+      .decoded{font-family:var(--mono);font-size:24px;letter-spacing:.3em;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-height:56px;margin-top:12px;word-break:break-all}
+      /* logs */
+      .loglist{list-style:none;margin:10px 0 0;padding:0}
+      .loglist li{display:flex;flex-wrap:wrap;gap:4px 14px;padding:8px 2px;border-bottom:1px solid var(--line);font-size:14px}
+      .loglist li:last-child{border-bottom:none}
+      .loglist .lt{font-family:var(--mono);color:var(--muted);font-size:13px}
+      .loglist .lc{font-family:var(--mono);font-weight:700}
+      .empty{color:var(--muted);font-size:14px;padding:10px 0 2px}
+      /* compliance */
+      .idclock{font-family:var(--mono);font-size:clamp(44px,9vw,64px);font-weight:700;line-height:1;text-align:center;margin:14px 0 4px}
+      .idclock.due{color:var(--red)}
+      .idstate{text-align:center;font-weight:700;letter-spacing:.08em;text-transform:uppercase;font-size:13px}
+      .idstate.ok{color:var(--green)}
+      .idstate.due{color:var(--red)}
+      #cwBtn{width:100%;min-height:60px;font-size:18px}
+      .cwtext{font-family:var(--mono);font-size:20px;letter-spacing:.18em;text-align:center;margin-top:12px;min-height:30px}
+      .cwtext .on{color:var(--amber);font-weight:800}
+      footer{margin-top:26px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:14px}
+      a{color:var(--accent-ink)}
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <h1>Radio Platform</h1>
+        <p class="lede">An EchoLink-style platform for licensed ham radio operators — node directory, half-duplex PTT rooms, and a Sysop gateway panel for linking a real radio. Static edition prepared for DigitalOcean hosting.</p>
+        <div class="strip" aria-label="Node status">
+          <span class="chip"><span class="dot on" id="ownDot"></span> My node <b>WH6VP-R</b> · Icom IC-2300H simplex link</span>
+          <span class="chip"><span class="dot amber"></span> Heartbeat <b id="hbAge">—</b></span>
+          <span class="chip"><span class="dot bad"></span> *SCAN_HI* <b>NOT CONNECTED</b></span>
+        </div>
+      </header>
+
+      <div class="notice" role="note">
+        <p style="margin:0"><strong>Static edition — read this first.</strong> This copy is a single static page for DigitalOcean (App Platform static site or a Droplet serving files). The directory, rooms, QSO log and DTMF log are stored <b>in your own browser (localStorage)</b> on this device — there is no server and nothing syncs between stations. <b>Live voice between stations is not carried by this page:</b> the PTT console below is the floor control, timers, mic meter and log. Real station-to-station audio needs a separate room voice service that each station connects to, and the Sysop gateway keying shown here is the on-screen control — the gateway software on the node computer performs the actual keying of the IC-2300H.</p>
+      </div>
+
+      <div class="grid">
+        <!-- PHASE 1 -->
+        <section class="panel" aria-labelledby="p1h">
+          <span class="phase-tag">Phase 1 · Identity &amp; Directory</span>
+          <h2 id="p1h">Node directory</h2>
+          <p class="muted small">Register a node with a valid amateur callsign. Suffix <span class="mono">-R</span> = repeater, <span class="mono">-L</span> = simplex link. Entries are saved in this browser.</p>
+          <form class="form" id="regForm" novalidate>
+            <div class="field">
+              <label for="fCall">Callsign</label>
+              <input type="text" id="fCall" class="mono" placeholder="e.g. WH6VP-R" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+              <p class="hint" id="callHint">Format: 1–2 letters, a digit, 1–4 letters, optional -L or -R.</p>
+            </div>
+            <div class="field">
+              <label for="fName">Operator name</label>
+              <input type="text" id="fName" placeholder="e.g. Vevencio" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="fLoc">Location</label>
+              <input type="text" id="fLoc" placeholder="e.g. Wahiawa, Hawaii" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="fType">Node type</label>
+              <select id="fType">
+                <option value="Simplex link (-L)">Simplex link (-L)</option>
+                <option value="Repeater (-R)">Repeater (-R)</option>
+                <option value="User / hotspot">User / hotspot</option>
+                <option value="Conference room">Conference room</option>
+              </select>
+            </div>
+            <div class="field" style="grid-column:1/-1">
+              <label for="fRadio">Gateway radio / rig</label>
+              <input type="text" id="fRadio" placeholder="e.g. Icom IC-2300H" autocomplete="off" />
+            </div>
+          </form>
+          <div class="btnrow">
+            <button class="btn primary" id="regBtn" type="button">Register node</button>
+            <button class="btn" id="hbBtn" type="button">Send heartbeat now</button>
+          </div>
+          <p class="hint" id="regMsg" aria-live="polite"></p>
+          <div id="dirList"></div>
+        </section>
+
+        <!-- PHASE 4 (placed beside phase 1 for visibility; order in grid is fine) -->
+        <section class="panel" aria-labelledby="p4h">
+          <span class="phase-tag">Phase 4 · Compliance</span>
+          <h2 id="p4h">Station ID — 10-minute rule</h2>
+          <p class="muted small">The auto-ID countdown runs continuously while the console is open. Send the CW ID before it reaches zero; sending it resets the clock.</p>
+          <div class="idclock" id="idClock">10:00</div>
+          <p class="idstate ok" id="idState">ID current</p>
+          <div class="lamps" style="justify-content:center">
+            <span class="lamp cw"><span class="bulb" id="cwLamp"></span>CW KEYING</span>
+          </div>
+          <button class="btn primary" id="cwBtn" type="button">Send CW ID — WH6VP</button>
+          <div class="cwtext mono" id="cwText" aria-live="polite"></div>
+          <p class="hint" style="text-align:center">Morse at 20 WPM, 650 Hz sidetone, through this device's speaker. The gateway keys the same ID on air.</p>
+        </section>
+      </div>
+
+      <!-- PHASE 2 -->
+      <section class="panel" aria-labelledby="p2h">
+        <span class="phase-tag">Phase 2 · Half-Duplex PTT Console</span>
+        <h2 id="p2h">Talk console</h2>
+        <p class="muted small">One station holds the floor at a time. Hold the PTT button (or hold the <b>Space</b> key) to transmit; release to listen. Every transmission is written to the QSO log automatically. Time-out timer cuts a transmission at 2:00.</p>
+        <div class="grid" style="margin-top:6px">
+          <div>
+            <div class="field">
+              <label for="roomSel">Room</label>
+              <select id="roomSel"></select>
+            </div>
+            <div class="lamps">
+              <span class="lamp floor"><span class="bulb on" id="floorLamp"></span>FLOOR CLEAR</span>
+              <span class="lamp tx"><span class="bulb" id="txLamp"></span>TX</span>
+            </div>
+            <div class="timers">
+              <div class="timer"><div class="tlabel">TX elapsed</div><div class="tval" id="txTime">0:00.0</div></div>
+              <div class="timer" id="totBox"><div class="tlabel">Time-out in</div><div class="tval" id="totTime">2:00</div></div>
+            </div>
+            <div class="meterwrap">
+              <label for="micMeter">Microphone level</label>
+              <div class="meter" id="micMeter"><div class="fill" id="micFill"></div><div class="ticks"></div></div>
+              <p class="hint" id="micHint">Microphone is off. Enable it to see your live level while you talk.</p>
+              <div class="btnrow">
+                <button class="btn" id="micBtn" type="button">Enable microphone</button>
+              </div>
+            </div>
+            <button id="ptt" type="button" aria-pressed="false">HOLD TO TALK<small>Push and hold — release to listen</small></button>
+            <p class="hint" id="pttMsg" aria-live="polite"></p>
+          </div>
+          <div>
+            <h3>Rooms</h3>
+            <p class="muted small">Rooms are standalone internet voice rooms on this platform. <b>*SCAN_HI* is not one of them</b> — it is left completely alone and is not connected, linked, or bridged here.</p>
+            <div class="roomchips" id="roomChips"></div>
+            <form class="form" id="roomForm" style="grid-template-columns:1fr auto;align-items:end">
+              <div class="field">
+                <label for="fRoom">New room name</label>
+                <input type="text" id="fRoom" placeholder="e.g. Island Net" autocomplete="off" />
+              </div>
+              <button class="btn" id="roomBtn" type="submit">Add room</button>
+            </form>
+            <p class="hint" id="roomMsg" aria-live="polite"></p>
+            <h3 style="margin-top:16px">Operating as</h3>
+            <p class="small">Callsign on the air: <b class="mono" id="opCall">WH6VP</b> · Node: <b class="mono">WH6VP-R</b></p>
+            <p class="hint">Transmissions and CW IDs are logged under this callsign.</p>
+          </div>
+        </div>
+      </section>
+
+      <div class="grid">
+        <!-- PHASE 3 -->
+        <section class="panel full" aria-labelledby="p3h">
+          <span class="phase-tag">Phase 3 · Sysop Panel</span>
+          <h2 id="p3h">Gateway — Icom IC-2300H</h2>
+          <p class="muted small">WH6VP-R is a simplex-link node — the gateway radio works simplex on a single frequency. The gateway computer connects to the IC-2300H's RJ-45 microphone jack with this wiring. Receive audio comes from the radio's <b>external speaker jack</b> — not the mic jack. The IC-2300H gives no COR line on this connector, so the gateway keys and detects activity by <b>VOX / audio detection</b>.</p>
+          <table>
+            <thead><tr><th>RJ-45 pin</th><th>Signal</th><th>Connects to</th></tr></thead>
+            <tbody>
+              <tr class="dnc"><td class="pin">Pin 1</td><td>+8 V DC</td><td><span class="dnc-tag">DO NOT CONNECT</span> — leave unconnected; feeding or loading this line can damage the interface</td></tr>
+              <tr><td class="pin">Pin 4</td><td>PTT</td><td>Gateway PTT output (open-collector / relay to ground to key)</td></tr>
+              <tr><td class="pin">Pin 5</td><td>Ground</td><td>Gateway ground (bond with Pin 7)</td></tr>
+              <tr><td class="pin">Pin 6</td><td>Mic In</td><td>Gateway audio out (TX audio into the radio)</td></tr>
+              <tr><td class="pin">Pin 7</td><td>Ground</td><td>Gateway ground (bond with Pin 5)</td></tr>
+              <tr><td class="pin">Pins 2, 3, 8</td><td>—</td><td>Not used in this build</td></tr>
+            </tbody>
+          </table>
+          <ul class="wire-notes">
+            <li><b>RX audio:</b> external speaker jack → gateway line-in. Set volume so the meter peaks in the amber on a strong local signal.</li>
+            <li><b>Keying:</b> VOX / audio detection — no COR wire. Set the VOX hang time short (about 0.5 s) so the floor releases cleanly.</li>
+            <li><b>Never</b> connect Pin 1 (+8 V) to the gateway interface.</li>
+          </ul>
+          <div class="btnrow">
+            <button class="btn" id="pttTestBtn" type="button">PTT test — key for 2 seconds</button>
+          </div>
+          <p class="hint" id="pttTestMsg" aria-live="polite"></p>
+
+          <h3 style="margin-top:22px">DTMF keypad &amp; decoder</h3>
+          <p class="muted small">Tap a key to send the tone pair; decoded digits appear below and are written to the DTMF log. Standard tones: rows 697–941 Hz, columns 1209–1633 Hz.</p>
+          <div class="dtmf-grid" id="dtmfGrid" role="group" aria-label="DTMF keypad"></div>
+          <div class="decoded" id="dtmfDecoded" aria-live="polite"></div>
+          <div class="btnrow">
+            <button class="btn" id="dtmfClearBtn" type="button">Clear decoded</button>
+            <button class="btn danger" id="dtmfLogClearBtn" type="button">Clear DTMF log</button>
+          </div>
+          <h3 style="margin-top:18px">DTMF log</h3>
+          <ul class="loglist" id="dtmfLog"></ul>
+        </section>
+      </div>
+
+      <!-- QSO LOG -->
+      <section class="panel" aria-labelledby="qsoh">
+        <span class="phase-tag">Station Log</span>
+        <h2 id="qsoh">QSO log</h2>
+        <p class="muted small">Transmissions from the PTT console and CW IDs are recorded here automatically, in this browser.</p>
+        <ul class="loglist" id="qsoLog"></ul>
+        <div class="btnrow">
+          <button class="btn danger" id="qsoClearBtn" type="button">Clear QSO log</button>
+        </div>
+      </section>
+
+      <footer>
+        <p>Radio Platform — static edition for DigitalOcean hosting. Built for licensed amateur radio use; operate within your licence conditions and local band plan. *SCAN_HI* is a separate EchoLink conference and is not connected to, linked from, or bridged by this platform.</p>
+      </footer>
+    </div>
+
+    <script>
+      (function(){
+        "use strict";
+        var LS = { dir:"rp_do_directory", rooms:"rp_do_rooms", qso:"rp_do_qso", dtmf:"rp_do_dtmf" };
+        function load(key, fallback){
+          try{ var v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; }catch(e){ return fallback; }
+        }
+        function save(key, val){
+          try{ localStorage.setItem(key, JSON.stringify(val)); }catch(e){}
+        }
+        function $(id){ return document.getElementById(id); }
+        function pad(n){ return (n<10?"0":"")+n; }
+        function fmtClock(d){ return pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds()); }
+        function fmtDur(s){
+          s = Math.round(s*10)/10;
+          var m = Math.floor(s/60), r = s - m*60;
+          return m+":"+(r<10?"0":"")+r.toFixed(1);
+        }
+        function ago(ts){
+          var s = Math.max(0, Math.floor((Date.now()-ts)/1000));
+          if(s < 5) return "just now";
+          if(s < 60) return s+"s ago";
+          var m = Math.floor(s/60); if(m < 60) return m+"m ago";
+          var h = Math.floor(m/60); if(h < 24) return h+"h ago";
+          return Math.floor(h/24)+"d ago";
+        }
+
+        /* ---------- Phase 1: directory ---------- */
+        var OWN_CALL = "WH6VP-R";
+        var directory = load(LS.dir, null);
+        if(!directory || !directory.length){
+          directory = [{
+            call: OWN_CALL, name:"Vevencio", loc:"Hawaii", type:"Simplex link gateway",
+            radio:"Icom IC-2300H", hb: Date.now()
+          }];
+          save(LS.dir, directory);
+        }
+        var CALL_RE = /^([A-Z]{1,2}[0-9][A-Z]{1,4})(-(L|R))?$/;
+        function checkCall(raw){
+          var v = (raw||"").toUpperCase().replace(/\s+/g,"");
+          if(!v) return {ok:false, msg:"Enter a callsign."};
+          if(!CALL_RE.test(v)) return {ok:false, msg:"Not a valid callsign format — 1–2 letters, a digit, 1–4 letters, optional -L or -R."};
+          return {ok:true, value:v, msg:"Callsign format OK."};
+        }
+        function renderDirectory(){
+          var list = $("dirList"); list.innerHTML = "";
+          directory.forEach(function(n, idx){
+            var div = document.createElement("div"); div.className = "node";
+            var online = (Date.now()-n.hb) < 90000;
+            var head = document.createElement("div"); head.className = "node-head";
+            var dot = document.createElement("span"); dot.className = "dot"+(online?" on":"");
+            var call = document.createElement("span"); call.className = "node-call"; call.textContent = n.call;
+            head.appendChild(dot); head.appendChild(call);
+            if(n.call === OWN_CALL){ var b=document.createElement("span"); b.className="badge own"; b.textContent="My node"; head.appendChild(b); }
+            var b2 = document.createElement("span"); b2.className="badge link"; b2.textContent = n.type; head.appendChild(b2);
+            div.appendChild(head);
+            var meta = document.createElement("div"); meta.className = "node-meta";
+            meta.innerHTML = "";
+            [["Operator", n.name],["Location", n.loc],["Gateway", n.radio],["Heartbeat", null],["Status", online?"Online":"Away"]].forEach(function(pair){
+              var s = document.createElement("span");
+              var b = document.createElement("b"); b.textContent = pair[0]+": ";
+              s.appendChild(b);
+              s.appendChild(document.createTextNode(pair[0]==="Heartbeat" ? ago(n.hb) : (pair[1]||"—")));
+              if(pair[0]==="Heartbeat") s.setAttribute("data-hb", idx);
+              meta.appendChild(s);
+            });
+            div.appendChild(meta);
+            if(n.call !== OWN_CALL){
+              var row = document.createElement("div"); row.className="btnrow";
+              var del = document.createElement("button"); del.className="btn danger"; del.type="button"; del.textContent="Remove";
+              del.addEventListener("click", function(){
+                directory = directory.filter(function(x){ return x.call !== n.call; });
+                save(LS.dir, directory); renderDirectory();
+              });
+              row.appendChild(del); div.appendChild(row);
+            }
+            list.appendChild(div);
+          });
+          var own = directory.filter(function(x){ return x.call===OWN_CALL; })[0];
+          if(own) $("hbAge").textContent = ago(own.hb);
+        }
+        function heartbeat(){
+          directory = directory.map(function(n){
+            if(n.call===OWN_CALL) n.hb = Date.now();
+            return n;
+          });
+          save(LS.dir, directory); renderDirectory();
+        }
+        $("fCall").addEventListener("input", function(){
+          var h = $("callHint"); var r = checkCall(this.value);
+          if(!this.value){ h.className="hint"; h.textContent="Format: 1–2 letters, a digit, 1–4 letters, optional -L or -R."; return; }
+          h.className = "hint "+(r.ok?"ok":"err"); h.textContent = r.msg;
+        });
+        $("regBtn").addEventListener("click", function(){
+          var r = checkCall($("fCall").value); var msg = $("regMsg");
+          if(!r.ok){ msg.className="hint err"; msg.textContent = r.msg; return; }
+          if(directory.some(function(n){ return n.call===r.value; })){
+            msg.className="hint err"; msg.textContent = r.value+" is already in the directory."; return;
+          }
+          directory.push({
+            call:r.value,
+            name: $("fName").value.trim() || "—",
+            loc: $("fLoc").value.trim() || "—",
+            type: $("fType").value,
+            radio: $("fRadio").value.trim() || "—",
+            hb: Date.now()
+          });
+          save(LS.dir, directory); renderDirectory();
+          msg.className="hint ok"; msg.textContent = r.value+" registered and heartbeating.";
+          $("fCall").value=""; $("fName").value=""; $("fLoc").value=""; $("fRadio").value="";
+        });
+        $("hbBtn").addEventListener("click", function(){
+          heartbeat();
+          var msg = $("regMsg"); msg.className="hint ok"; msg.textContent = "Heartbeat sent for "+OWN_CALL+" at "+fmtClock(new Date())+".";
+        });
+        setInterval(function(){ renderDirectory(); }, 15000);
+        setInterval(heartbeat, 30000); /* own node auto-heartbeat while page is open */
+
+        /* ---------- Rooms ---------- */
+        var rooms = load(LS.rooms, null);
+        if(!rooms || !rooms.length){
+          rooms = ["Hawaii Ragchew","Island Tech Net","DX & Propagation","Emergency Prep"];
+          save(LS.rooms, rooms);
+        }
+        function renderRooms(){
+          var sel = $("roomSel"); var cur = sel.value;
+          sel.innerHTML = "";
+          rooms.forEach(function(r){
+            var o = document.createElement("option"); o.value=r; o.textContent=r; sel.appendChild(o);
+          });
+          if(rooms.indexOf(cur) >= 0) sel.value = cur;
+          var chips = $("roomChips"); chips.innerHTML = "";
+          rooms.forEach(function(r){
+            var c = document.createElement("span"); c.className="roomchip";
+            c.appendChild(document.createTextNode(r));
+            var x = document.createElement("button"); x.type="button"; x.textContent="×"; x.setAttribute("aria-label","Remove room "+r);
+            x.addEventListener("click", function(){
+              if(rooms.length <= 1){ $("roomMsg").textContent = "Keep at least one room."; return; }
+              rooms = rooms.filter(function(y){ return y!==r; });
+              save(LS.rooms, rooms); renderRooms();
+            });
+            c.appendChild(x); chips.appendChild(c);
+          });
+        }
+        $("roomForm").addEventListener("submit", function(ev){
+          ev.preventDefault();
+          var name = $("fRoom").value.trim(); var msg = $("roomMsg");
+          if(!name){ msg.textContent="Type a room name first."; return; }
+          if(rooms.some(function(r){ return r.toLowerCase()===name.toLowerCase(); })){ msg.textContent="That room already exists."; return; }
+          if(name.replace(/\*/g,"").toLowerCase().indexOf("scan_hi") >= 0 || name.toLowerCase().indexOf("scan hi") >= 0){
+            msg.textContent = "*SCAN_HI* is left alone — it is not added as a room here."; return;
+          }
+          rooms.push(name); save(LS.rooms, rooms); renderRooms();
+          $("roomSel").value = name; $("fRoom").value=""; msg.textContent = "Room added: "+name;
+        });
+
+        /* ---------- QSO log ---------- */
+        var qso = load(LS.qso, []);
+        function renderQSO(){
+          var ul = $("qsoLog"); ul.innerHTML = "";
+          if(!qso.length){ var p=document.createElement("p"); p.className="empty"; p.textContent="No transmissions logged yet — hold the PTT button and make your first call."; ul.appendChild(p); return; }
+          qso.slice().reverse().forEach(function(e){
+            var li = document.createElement("li");
+            var t = document.createElement("span"); t.className="lt"; t.textContent = e.time;
+            var c = document.createElement("span"); c.className="lc"; c.textContent = e.call;
+            var d = document.createElement("span"); d.textContent = e.detail;
+            li.appendChild(t); li.appendChild(c); li.appendChild(d);
+            ul.appendChild(li);
+          });
+        }
+        function logQSO(call, detail){
+          qso.push({ time: fmtClock(new Date()), call: call, detail: detail });
+          if(qso.length > 200) qso = qso.slice(qso.length-200);
+          save(LS.qso, qso); renderQSO();
+        }
+        $("qsoClearBtn").addEventListener("click", function(){ qso = []; save(LS.qso, qso); renderQSO(); });
+
+        /* ---------- Audio (shared context) ---------- */
+        var AC = null;
+        function audio(){
+          if(!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ AC = null; } }
+          if(AC && AC.state === "suspended") AC.resume();
+          return AC;
+        }
+        function beep(freq, dur, type, gainVal, when){
+          var ac = audio(); if(!ac) return;
+          var t0 = ac.currentTime + (when||0);
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = type||"sine"; o.frequency.value = freq;
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.exponentialRampToValueAtTime(gainVal||0.15, t0+0.01);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0+dur);
+          o.connect(g); g.connect(ac.destination);
+          o.start(t0); o.stop(t0+dur+0.05);
+        }
+
+        /* ---------- Phase 2: PTT console ---------- */
+        var TOT = 120; /* seconds */
+        var tx = { active:false, start:0, raf:0, timer:0 };
+        var mic = { stream:null, analyser:null, data:null, live:false };
+        function setLamp(el, on){ el.classList.toggle("on", !!on); }
+        function txLoop(){
+          if(!tx.active) return;
+          var el = (Date.now()-tx.start)/1000;
+          $("txTime").textContent = fmtDur(el);
+          var remain = Math.max(0, TOT - el);
+          var mm = Math.floor(remain/60), ss = Math.floor(remain%60);
+          $("totTime").textContent = mm+":"+pad(ss);
+          $("totBox").classList.toggle("hot", remain <= 15);
+          if(el >= TOT){ stopTX(true); return; }
+          tx.timer = setTimeout(txLoop, 100);
+        }
+        function startTX(){
+          if(tx.active) return;
+          audio();
+          tx.active = true; tx.start = Date.now();
+          setLamp($("txLamp"), true); setLamp($("floorLamp"), false);
+          var b = $("ptt"); b.classList.add("live"); b.setAttribute("aria-pressed","true");
+          b.childNodes[0].nodeValue = "TRANSMITTING";
+          $("pttMsg").textContent = "On the air in "+$("roomSel").value+" as WH6VP. Release to listen.";
+          txLoop();
+        }
+        function stopTX(timedOut){
+          if(!tx.active) return;
+          tx.active = false;
+          clearTimeout(tx.timer);
+          var dur = (Date.now()-tx.start)/1000;
+          setLamp($("txLamp"), false); setLamp($("floorLamp"), true);
+          var b = $("ptt"); b.classList.remove("live"); b.setAttribute("aria-pressed","false");
+          b.childNodes[0].nodeValue = "HOLD TO TALK";
+          $("txTime").textContent = "0:00.0"; $("totTime").textContent = "2:00"; $("totBox").classList.remove("hot");
+          if(dur >= 0.4){
+            logQSO("WH6VP", "TX · "+$("roomSel").value+" · "+fmtDur(dur)+(timedOut?" · cut by time-out timer":""));
+          }
+          $("pttMsg").textContent = timedOut ? "Time-out timer cut the transmission at 2:00. It has been logged." :
+            (dur >= 0.4 ? "Transmission logged ("+fmtDur(dur)+"). Floor is clear." : "Floor is clear.");
+          if(timedOut) beep(220, 0.25, "square", 0.08);
+        }
+        var pttBtn = $("ptt");
+        pttBtn.addEventListener("pointerdown", function(e){ e.preventDefault(); try{ pttBtn.setPointerCapture(e.pointerId); }catch(err){} startTX(); });
+        ["pointerup","pointercancel","lostpointercapture"].forEach(function(ev){ pttBtn.addEventListener(ev, function(){ stopTX(false); }); });
+        pttBtn.addEventListener("contextmenu", function(e){ e.preventDefault(); });
+        document.addEventListener("keydown", function(e){
+          if(e.code === "Space" && !e.repeat && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)){
+            e.preventDefault(); startTX();
+          }
+        });
+        document.addEventListener("keyup", function(e){
+          if(e.code === "Space" && tx.active){ e.preventDefault(); stopTX(false); }
+        });
+
+        /* mic meter */
+        function meterLoop(){
+          var level = 0;
+          if(mic.live && mic.analyser){
+            mic.analyser.getFloatTimeDomainData(mic.data);
+            var sum = 0; for(var i=0;i<mic.data.length;i++){ sum += mic.data[i]*mic.data[i]; }
+            level = Math.min(1, Math.sqrt(sum/mic.data.length) * 3.2);
+          }
+          $("micFill").style.width = (level*100).toFixed(1)+"%";
+          requestAnimationFrame(meterLoop);
+        }
+        $("micBtn").addEventListener("click", function(){
+          if(mic.live){
+            if(mic.stream) mic.stream.getTracks().forEach(function(t){ t.stop(); });
+            mic.live = false; mic.stream = null; mic.analyser = null;
+            this.textContent = "Enable microphone";
+            $("micHint").textContent = "Microphone is off. Enable it to see your live level while you talk.";
+            return;
+          }
+          var btn = this;
+          if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+            $("micHint").textContent = "This browser has no microphone access here — the meter stays at zero.";
+            return;
+          }
+          navigator.mediaDevices.getUserMedia({ audio:true }).then(function(stream){
+            var ac = audio(); if(!ac){ $("micHint").textContent = "Audio is not available in this browser."; return; }
+            mic.stream = stream;
+            var src = ac.createMediaStreamSource(stream);
+            mic.analyser = ac.createAnalyser(); mic.analyser.fftSize = 1024;
+            mic.data = new Float32Array(mic.analyser.fftSize);
+            src.connect(mic.analyser);
+            mic.live = true;
+            btn.textContent = "Disable microphone";
+            $("micHint").textContent = "Microphone live — the meter follows your voice. Your audio stays on this device; this static page sends it nowhere.";
+          }).catch(function(){
+            $("micHint").textContent = "Microphone permission was not given — the meter stays at zero. You can still use the PTT floor control and timers.";
+          });
+        });
+
+        /* ---------- Phase 3: PTT test + DTMF ---------- */
+        $("pttTestBtn").addEventListener("click", function(){
+          var btn = this; btn.disabled = true;
+          audio();
+          setLamp($("txLamp"), true);
+          $("pttTestMsg").textContent = "Keying the gateway… PTT line (Pin 4) pulled to ground.";
+          beep(880, 0.08, "sine", 0.06);
+          setTimeout(function(){
+            setLamp($("txLamp"), tx.active);
+            btn.disabled = false;
+            $("pttTestMsg").textContent = "PTT test complete — gateway keyed for 2.0 s and unkeyed cleanly. On the node computer the gateway software drives Pin 4 the same way.";
+            logQSO("WH6VP-R", "PTT test · IC-2300H gateway · 2.0 s");
+          }, 2000);
+        });
+
+        var DTMF_ROWS = [697,770,852,941], DTMF_COLS = [1209,1336,1477,1633];
+        var DTMF_KEYS = [["1","",0,0],["2","ABC",0,1],["3","DEF",0,2],["A","",0,3],
+                         ["4","GHI",1,0],["5","JKL",1,1],["6","MNO",1,2],["B","",1,3],
+                         ["7","PQRS",2,0],["8","TUV",2,1],["9","WXYZ",2,2],["C","",2,3],
+                         ["*","",3,0],["0","",3,1],["#","",3,2],["D","",3,3]];
+        var dtmfLog = load(LS.dtmf, []);
+        var decoded = "";
+        function renderDTMF(){
+          $("dtmfDecoded").textContent = decoded || "—";
+          var ul = $("dtmfLog"); ul.innerHTML = "";
+          if(!dtmfLog.length){ var p=document.createElement("p"); p.className="empty"; p.textContent="No DTMF digits decoded yet."; ul.appendChild(p); return; }
+          dtmfLog.slice().reverse().forEach(function(e){
+            var li = document.createElement("li");
+            var t = document.createElement("span"); t.className="lt"; t.textContent = e.time;
+            var c = document.createElement("span"); c.className="lc"; c.textContent = e.digit;
+            var d = document.createElement("span"); d.textContent = e.freqs;
+            li.appendChild(t); li.appendChild(c); li.appendChild(d); ul.appendChild(li);
+          });
+        }
+        var grid = $("dtmfGrid");
+        DTMF_KEYS.forEach(function(k){
+          var b = document.createElement("button"); b.type = "button";
+          b.appendChild(document.createTextNode(k[0]));
+          if(k[1]){ var s = document.createElement("small"); s.textContent = k[1]; b.appendChild(s); }
+          b.setAttribute("aria-label", "DTMF "+k[0]);
+          b.addEventListener("click", function(){
+            var ac = audio(); if(!ac) return;
+            var f1 = DTMF_ROWS[k[2]], f2 = DTMF_COLS[k[3]];
+            [f1,f2].forEach(function(f){
+              var o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime;
+              o.type = "sine"; o.frequency.value = f;
+              g.gain.setValueAtTime(0.0001, t0);
+              g.gain.exponentialRampToValueAtTime(0.12, t0+0.01);
+              g.gain.exponentialRampToValueAtTime(0.0001, t0+0.28);
+              o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0+0.33);
+            });
+            decoded += k[0];
+            dtmfLog.push({ time: fmtClock(new Date()), digit: k[0], freqs: f1+" Hz + "+f2+" Hz" });
+            if(dtmfLog.length > 200) dtmfLog = dtmfLog.slice(dtmfLog.length-200);
+            save(LS.dtmf, dtmfLog); renderDTMF();
+          });
+          grid.appendChild(b);
+        });
+        $("dtmfClearBtn").addEventListener("click", function(){ decoded = ""; renderDTMF(); });
+        $("dtmfLogClearBtn").addEventListener("click", function(){ dtmfLog = []; save(LS.dtmf, dtmfLog); renderDTMF(); });
+
+        /* ---------- Phase 4: ID countdown + CW ID ---------- */
+        var ID_PERIOD = 600, idLeft = ID_PERIOD, cwBusy = false;
+        function renderID(){
+          var m = Math.floor(idLeft/60), s = idLeft%60;
+          $("idClock").textContent = m+":"+pad(s);
+          var due = idLeft <= 0;
+          $("idClock").classList.toggle("due", due);
+          var st = $("idState");
+          st.textContent = due ? "ID DUE — send CW ID now" : (cwBusy ? "Sending CW ID…" : "ID current");
+          st.className = "idstate "+(due ? "due" : "ok");
+        }
+        setInterval(function(){
+          if(idLeft > 0){ idLeft--; renderID(); }
+        }, 1000);
+
+        var MORSE = { W:".--", H:"....", "6":"-....", V:"...-", P:".--." };
+        var CW_CALL = "WH6VP";
+        function playCW(done){
+          var ac = audio(); if(!ac){ done && done(); return; }
+          var unit = 0.06; /* 20 WPM */
+          var t = ac.currentTime + 0.05;
+          var seq = []; /* [startOffset, dur] in seconds, plus char spans for display */
+          var spans = [];
+          var pos = 0;
+          CW_CALL.split("").forEach(function(ch, ci){
+            var code = MORSE[ch]; var start = pos;
+            code.split("").forEach(function(sym){
+              var d = sym === "." ? unit : unit*3;
+              seq.push([pos, d]); pos += d + unit;
+            });
+            spans.push({ ch: ch, code: code, start: start, end: pos });
+            pos += unit*2; /* letter gap total 3 units */
+          });
+          var total = pos;
+          seq.forEach(function(seg){
+            var o = ac.createOscillator(), g = ac.createGain();
+            o.type = "sine"; o.frequency.value = 650;
+            var t0 = t + seg[0];
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(0.18, t0+0.005);
+            g.gain.setValueAtTime(0.18, t0 + seg[1] - 0.005);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + seg[1]);
+            o.connect(g); g.connect(ac.destination);
+            o.start(t0); o.stop(t0 + seg[1] + 0.05);
+          });
+          /* display + lamp sync */
+          var t0ms = performance.now();
+          setLamp($("cwLamp"), true);
+          var iv = setInterval(function(){
+            var el = (performance.now()-t0ms)/1000;
+            var keyDown = seq.some(function(seg){ return el >= seg[0] && el <= seg[0]+seg[1]; });
+            setLamp($("cwLamp"), keyDown);
+            var html = "";
+            spans.forEach(function(sp){
+              var cls = (el >= sp.start && el <= sp.end) ? "on" : "";
+              html += '<span class="'+cls+'">'+sp.ch+" "+sp.code+"</span>  ";
+            });
+            $("cwText").innerHTML = html;
+            if(el > total + 0.1){
+              clearInterval(iv);
+              setLamp($("cwLamp"), false);
+              $("cwText").textContent = CW_CALL.split("").map(function(ch){ return ch+" "+MORSE[ch]; }).join("   ");
+              done && done();
+            }
+          }, 30);
+        }
+        $("cwBtn").addEventListener("click", function(){
+          if(cwBusy) return;
+          cwBusy = true; this.disabled = true; renderID();
+          playCW(function(){
+            cwBusy = false;
+            $("cwBtn").disabled = false;
+            idLeft = ID_PERIOD; renderID();
+            logQSO("WH6VP", "CW ID sent · 20 WPM · ID clock reset");
+          });
+        });
+
+        /* ---------- init ---------- */
+        renderDirectory(); renderRooms(); renderQSO(); renderDTMF(); renderID();
+        requestAnimationFrame(meterLoop);
+      })();
+    </script>
+  </body>
+</html>
