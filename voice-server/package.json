@@ -1,0 +1,1 @@
+{"dependencies":{"ws":"^8.18.0"},"description":"WebSocket signaling server for Pilikia Link — lets users in the same node hear each other over WebRTC. No audio passes through this server.","license":"MIT","main":"server.js","name":"pilikia-link-voice-server","scripts":{"start":"node server.js"},"version":"1.0.0"}
