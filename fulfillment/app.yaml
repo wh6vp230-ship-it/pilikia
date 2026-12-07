@@ -1,0 +1,51 @@
+# DigitalOcean App Platform spec for the Pilikia fulfillment backend.
+#
+# HOW TO USE
+# ----------
+# 1. Copy this whole auto-fulfillment folder into the GitHub repo
+#    wh6vp230-ship-it/pilikia under the folder name "fulfillment"
+#    (so the repo has pilikia/fulfillment/server.js, config.js, etc.),
+#    then commit + push. (See README.md step 3.)
+# 2. In DigitalOcean: Apps > Create App > GitHub > pick the pilikia repo,
+#    branch main, source directory "fulfillment". Or run:
+#        doctl apps create --spec app.yaml
+#    (doctl needs a DigitalOcean API token; the dashboard path needs none.)
+# 3. Set PRINTFUL_API_KEY in the app's Settings > Environment Variables
+#    (mark it as a SECRET). Do NOT put the real key in this file.
+#
+# COST: $5/month for the smallest shared container
+# (apps-s-1vcpu-0.5gb: 1 shared vCPU, 512 MiB RAM, 50 GiB transfer).
+# The store itself is a static site and stays free.
+
+name: pilikia-fulfillment
+region: sfo
+services:
+  - name: fulfillment
+    environment_slug: node-js
+    github:
+      repo: wh6vp230-ship-it/pilikia
+      branch: main
+      deploy_on_push: true
+      source_dir: fulfillment
+    build_command: npm install
+    run_command: npm start
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    health_check:
+      http_path: /health
+    envs:
+      - key: NODE_ENV
+        value: production
+      - key: PAYPAL_RECEIVER_EMAIL
+        value: vevencio121881@gmail.com
+      - key: AUTO_CONFIRM
+        value: "true"
+      - key: AUTO_CONFIRM_MAX_TOTAL
+        value: "100"
+      - key: PRINTFUL_SHIPPING
+        value: STANDARD
+      # Secrets — set these in the DigitalOcean dashboard, never in this file:
+      #   PRINTFUL_API_KEY   (required, SECRET, RUN_TIME scope)
+      #   ADMIN_TOKEN        (optional, SECRET, RUN_TIME scope)
+      #   PAYPAL_SANDBOX     (optional, "true" only while testing)

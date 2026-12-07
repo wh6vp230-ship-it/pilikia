@@ -1,0 +1,543 @@
+// Pilikia store — automatic fulfillment backend.
+//
+// What it does:
+//   1. Listens for PayPal Instant Payment Notifications (IPN) on POST /ipn.
+//   2. Verifies each IPN with PayPal (posts it back; PayPal must answer VERIFIED).
+//   3. Checks the payment is Completed, paid to Vevencio's PayPal account,
+//      in USD, for an amount the store charges for that product.
+//   4. Creates the matching order in Printful (as a DRAFT first), then
+//      confirms it — but only when Printful's total is within the safety cap
+//      in config.js. Above the cap, or on any amount mismatch, the order
+//      stays a draft in Printful for Vevencio to review.
+//   5. Dedupes by PayPal transaction id, so a retried IPN never creates a
+//      second Printful order.
+//
+// Zero dependencies — only Node.js built-ins. Node 18+ required (global fetch).
+//
+// Environment variables (set these in DigitalOcean App Platform as secrets):
+//   PRINTFUL_API_KEY        Required. Printful Dashboard > Settings > API.
+//   PAYPAL_RECEIVER_EMAIL   Default: vevencio121881@gmail.com
+//   PAYPAL_SANDBOX          "true" to verify IPNs against PayPal sandbox.
+//   AUTO_CONFIRM            "true" (default) or "false". When false, orders
+//                           are left as drafts in Printful, never confirmed.
+//   AUTO_CONFIRM_MAX_TOTAL  USD cap for auto-confirm. Default: 100.
+//   PRINTFUL_SHIPPING       STANDARD (default), EXPRESS or OVERNIGHT.
+//   ADMIN_TOKEN             Optional. If set, GET /orders needs ?token=...
+//   DATA_FILE               Where processed orders are recorded.
+//                           Default: ./orders.json (best effort — App
+//                           Platform containers are ephemeral, so the real
+//                           record is the App Platform log + Printful).
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const config = require("./config");
+
+const PORT = parseInt(process.env.PORT || "8080", 10);
+const PRINTFUL_API_KEY = process.env.PRINTFUL_API_KEY || "";
+const PRINTFUL_API_BASE =
+  process.env.PRINTFUL_API_BASE || "https://api.printful.com";
+const PAYPAL_RECEIVER_EMAIL =
+  process.env.PAYPAL_RECEIVER_EMAIL || config.paypalReceiverEmail;
+const PAYPAL_SANDBOX = process.env.PAYPAL_SANDBOX === "true";
+const PAYPAL_VERIFY_URL = PAYPAL_SANDBOX
+  ? "https://ipnpb.sandbox.paypal.com/cgi-bin/webscr"
+  : "https://ipnpb.paypal.com/cgi-bin/webscr";
+const AUTO_CONFIRM = process.env.AUTO_CONFIRM !== "false";
+const AUTO_CONFIRM_MAX_TOTAL = parseFloat(
+  process.env.AUTO_CONFIRM_MAX_TOTAL || String(config.autoConfirmMaxTotal)
+);
+const PRINTFUL_SHIPPING =
+  process.env.PRINTFUL_SHIPPING || config.printfulShipping;
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
+const DATA_FILE =
+  process.env.DATA_FILE || path.join(__dirname, "orders.json");
+
+// ---------------------------------------------------------------------------
+// Logging + processed-order record
+// ---------------------------------------------------------------------------
+
+function log(level, msg, extra) {
+  const line = JSON.stringify({
+    ts: new Date().toISOString(),
+    level,
+    msg,
+    ...(extra || {}),
+  });
+  console.log(line);
+}
+
+// txn_id -> record. Loaded from DATA_FILE at startup; appended as orders
+// are handled. This is the dedupe store: an IPN with a txn_id already here
+// is acknowledged and ignored, so PayPal retries can never double-order.
+const processed = new Map();
+
+function loadProcessed() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const rows = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+    for (const r of rows) {
+      if (r && r.txn_id) processed.set(r.txn_id, r);
+    }
+    log("info", "loaded processed orders", { count: processed.size });
+  } catch (e) {
+    log("warn", "could not load orders file, starting empty", {
+      error: String(e),
+    });
+  }
+}
+
+function recordOrder(rec) {
+  processed.set(rec.txn_id, rec);
+  try {
+    fs.writeFileSync(
+      DATA_FILE,
+      JSON.stringify([...processed.values()], null, 2)
+    );
+  } catch (e) {
+    // Best effort only — the App Platform log is the durable record.
+    log("warn", "could not write orders file", { error: String(e) });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Printful API client (v1 — the stable path for ordering a saved product)
+// ---------------------------------------------------------------------------
+
+async function printful(pathname, method, body) {
+  const res = await fetch(`${PRINTFUL_API_BASE}${pathname}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${PRINTFUL_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const reason =
+      (data && data.error && (data.error.message || data.error.reason)) ||
+      `HTTP ${res.status}`;
+    const err = new Error(`Printful ${method} ${pathname} failed: ${reason}`);
+    err.status = res.status;
+    err.body = data;
+    throw err;
+  }
+  return data.result;
+}
+
+async function printfulGetOrder(id) {
+  return printful(`/orders/${id}`, "GET");
+}
+
+// Poll until Printful has finished calculating the order's costs, so we
+// know the real total before deciding to confirm. Returns the order or
+// null on timeout (caller then leaves it as a draft).
+async function waitForCosts(orderId, timeoutMs = 60000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const order = await printfulGetOrder(orderId);
+    const calc = order && order.costs && order.costs.calculation_status;
+    if (calc === "done" || calc === "failed") return order;
+    if (order && order.costs && typeof order.costs.total === "number") {
+      return order;
+    }
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Product mapping
+// ---------------------------------------------------------------------------
+
+// Normalize names so a curly/straight apostrophe (or case) difference
+// between the store and PayPal never breaks the match.
+function norm(s) {
+  return String(s || "")
+    .replace(/[‘’`´]/g, "'")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+// Identify the store product + size from an IPN.
+// Preferred: the "custom" field the store puts on the PayPal button
+// (the store product id, e.g. "tee"). Fallback: item_name + option_selection1.
+function identifyProduct(fields) {
+  const custom = (fields.custom || "").trim();
+  if (custom && config.products[custom]) {
+    const size = (fields.option_selection1 || "").trim() || "One size";
+    return { productId: custom, size };
+  }
+  const itemName = norm(fields.item_name);
+  for (const [id, p] of Object.entries(config.products)) {
+    if (norm(p.name) === itemName) {
+      const size = (fields.option_selection1 || "").trim() || "One size";
+      return { productId: id, size };
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// PayPal IPN verification
+// ---------------------------------------------------------------------------
+
+// Post the exact message back to PayPal with cmd=_notify-validate.
+// PayPal answers with the single word VERIFIED or INVALID.
+async function verifyIpn(rawBody) {
+  const res = await fetch(PAYPAL_VERIFY_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `cmd=_notify-validate&${rawBody}`,
+  });
+  const text = (await res.text()).trim();
+  return text === "VERIFIED";
+}
+
+function parseForm(rawBody) {
+  const out = {};
+  for (const pair of rawBody.split("&")) {
+    if (!pair) continue;
+    const eq = pair.indexOf("=");
+    const k = decodeURIComponent((eq >= 0 ? pair.slice(0, eq) : pair).replace(/\+/g, " "));
+    const v = decodeURIComponent((eq >= 0 ? pair.slice(eq + 1) : "").replace(/\+/g, " "));
+    out[k] = v;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// IPN handler
+// ---------------------------------------------------------------------------
+
+async function handleIpn(rawBody) {
+  const f = parseForm(rawBody);
+  const txnId = f.txn_id || "";
+
+  if (!txnId) {
+    return { status: 400, body: "missing txn_id" };
+  }
+
+  // Dedupe first: a retried IPN must never create a second Printful order.
+  if (processed.has(txnId)) {
+    log("info", "duplicate IPN ignored", { txn_id: txnId });
+    return { status: 200, body: "already processed" };
+  }
+
+  // 1. Verify with PayPal.
+  let verified;
+  try {
+    verified = await verifyIpn(rawBody);
+  } catch (e) {
+    log("error", "PayPal verification request failed", {
+      txn_id: txnId,
+      error: String(e),
+    });
+    return { status: 500, body: "verification error, retry" };
+  }
+  if (!verified) {
+    log("warn", "IPN failed PayPal verification (INVALID), ignored", {
+      txn_id: txnId,
+    });
+    recordOrder({
+      txn_id: txnId,
+      outcome: "invalid_ipn",
+      ts: new Date().toISOString(),
+    });
+    return { status: 200, body: "invalid" };
+  }
+
+  // 2. Only Completed payments are fulfilled.
+  if (f.payment_status !== "Completed") {
+    log("info", "IPN not Completed, no fulfillment", {
+      txn_id: txnId,
+      payment_status: f.payment_status,
+    });
+    recordOrder({
+      txn_id: txnId,
+      outcome: "not_completed",
+      payment_status: f.payment_status,
+      ts: new Date().toISOString(),
+    });
+    return { status: 200, body: "not completed" };
+  }
+
+  // 3. Payment must be to Vevencio's PayPal account, in USD.
+  if (
+    norm(f.receiver_email) !== norm(PAYPAL_RECEIVER_EMAIL) ||
+    (f.mc_currency || "USD").toUpperCase() !== "USD"
+  ) {
+    log("warn", "IPN receiver/currency mismatch, no fulfillment", {
+      txn_id: txnId,
+      receiver_email: f.receiver_email,
+      mc_currency: f.mc_currency,
+    });
+    recordOrder({
+      txn_id: txnId,
+      outcome: "receiver_mismatch",
+      ts: new Date().toISOString(),
+    });
+    return { status: 200, body: "receiver mismatch" };
+  }
+
+  // 4. Identify the product + size.
+  const found = identifyProduct(f);
+  if (!found) {
+    log("warn", "IPN product not recognized, needs manual review", {
+      txn_id: txnId,
+      item_name: f.item_name,
+      custom: f.custom,
+      option_selection1: f.option_selection1,
+    });
+    recordOrder({
+      txn_id: txnId,
+      outcome: "unknown_product",
+      item_name: f.item_name,
+      custom: f.custom,
+      ts: new Date().toISOString(),
+    });
+    return { status: 200, body: "unknown product" };
+  }
+  const product = config.products[found.productId];
+  const syncVariantId = product.variants[found.size];
+
+  if (!syncVariantId) {
+    log("warn", "no Printful sync variant mapped for this product/size", {
+      txn_id: txnId,
+      product: found.productId,
+      size: found.size,
+    });
+    recordOrder({
+      txn_id: txnId,
+      outcome: "unmapped_variant",
+      product: found.productId,
+      size: found.size,
+      ts: new Date().toISOString(),
+    });
+    return { status: 200, body: "unmapped variant" };
+  }
+
+  // 5. Amount check. The store charges one of the listed prices for this
+  // product. On a mismatch, still create the Printful order as a DRAFT
+  // (so nothing is lost) but never auto-confirm it.
+  const paid = parseFloat(f.mc_gross || "0");
+  const amountOk = product.prices.some(
+    (p) => Math.abs(p - paid) < 0.005
+  );
+
+  // 6. Build the recipient from the PayPal shipping address.
+  const recipient = {
+    name:
+      f.address_name ||
+      [f.first_name, f.last_name].filter(Boolean).join(" ") ||
+      "Customer",
+    address1: f.address_street || "",
+    address2: "",
+    city: f.address_city || "",
+    state_code: f.address_state || "",
+    country_code: f.address_country_code || "",
+    zip: f.address_zip || "",
+    email: f.payer_email || "",
+  };
+  if (f.contact_phone) recipient.phone = f.contact_phone;
+
+  if (!recipient.address1 || !recipient.city || !recipient.zip) {
+    log("warn", "IPN missing shipping address, needs manual review", {
+      txn_id: txnId,
+      recipient,
+    });
+    recordOrder({
+      txn_id: txnId,
+      outcome: "missing_address",
+      product: found.productId,
+      size: found.size,
+      ts: new Date().toISOString(),
+    });
+    return { status: 200, body: "missing address" };
+  }
+
+  // 7. Create the Printful order as a DRAFT (confirm: false).
+  let order;
+  try {
+    order = await printful("/orders", "POST", {
+      recipient,
+      items: [{ sync_variant_id: syncVariantId, quantity: 1 }],
+      external_id: txnId,
+      shipping: PRINTFUL_SHIPPING,
+      confirm: false,
+    });
+  } catch (e) {
+    // A retry after a partial failure can hit a duplicate external_id.
+    // Fetch the existing order instead of creating a second one.
+    if (e.status === 400 || e.status === 409) {
+      try {
+        order = await printful(`/orders/@${txnId}`, "GET");
+        log("info", "reusing existing Printful order for txn", {
+          txn_id: txnId,
+          printful_order_id: order.id,
+        });
+      } catch (e2) {
+        log("error", "Printful order create failed", {
+          txn_id: txnId,
+          error: String(e),
+        });
+        return { status: 500, body: "printful error, retry" };
+      }
+    } else {
+      log("error", "Printful order create failed", {
+        txn_id: txnId,
+        error: String(e),
+      });
+      return { status: 500, body: "printful error, retry" };
+    }
+  }
+
+  const printfulOrderId = order.id;
+  log("info", "Printful draft order created", {
+    txn_id: txnId,
+    printful_order_id: printfulOrderId,
+    product: found.productId,
+    size: found.size,
+    paid,
+  });
+
+  // 8. Confirm, but only when it is safe: amount matched, auto-confirm is
+  // on, and Printful's total is within the cap.
+  let confirmed = false;
+  let total = null;
+  if (AUTO_CONFIRM && amountOk) {
+    const fresh = await waitForCosts(printfulOrderId).catch((e) => {
+      log("warn", "cost check failed, leaving draft", {
+        txn_id: txnId,
+        error: String(e),
+      });
+      return null;
+    });
+    if (fresh && fresh.costs && typeof fresh.costs.total === "number") {
+      total = fresh.costs.total;
+      if (total <= AUTO_CONFIRM_MAX_TOTAL) {
+        try {
+          await printful(`/orders/${printfulOrderId}/confirm`, "POST");
+          confirmed = true;
+          log("info", "Printful order confirmed (auto)", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            total,
+          });
+        } catch (e) {
+          log("warn", "Printful confirm failed, left as draft", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            error: String(e),
+          });
+        }
+      } else {
+        log("warn", "Printful total above auto-confirm cap, left as draft", {
+          txn_id: txnId,
+          printful_order_id: printfulOrderId,
+          total,
+          cap: AUTO_CONFIRM_MAX_TOTAL,
+        });
+      }
+    } else {
+      log("warn", "costs not ready, left as draft for manual confirm", {
+        txn_id: txnId,
+        printful_order_id: printfulOrderId,
+      });
+    }
+  } else if (!amountOk) {
+    log("warn", "paid amount does not match store price, left as draft", {
+      txn_id: txnId,
+      printful_order_id: printfulOrderId,
+      paid,
+      expected: product.prices,
+    });
+  }
+
+  recordOrder({
+    txn_id: txnId,
+    outcome: confirmed ? "confirmed" : "draft",
+    product: found.productId,
+    size: found.size,
+    paid,
+    printful_order_id: printfulOrderId,
+    printful_total: total,
+    ts: new Date().toISOString(),
+  });
+  return { status: 200, body: confirmed ? "confirmed" : "draft" };
+}
+
+// ---------------------------------------------------------------------------
+// HTTP server
+// ---------------------------------------------------------------------------
+
+function send(res, status, body, contentType) {
+  const data = typeof body === "string" ? body : JSON.stringify(body, null, 2);
+  res.writeHead(status, {
+    "Content-Type": contentType || "application/json",
+    "Cache-Control": "no-store",
+  });
+  res.end(data);
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+
+  if (req.method === "GET" && url.pathname === "/health") {
+    return send(res, 200, "ok", "text/plain");
+  }
+
+  if (req.method === "GET" && url.pathname === "/") {
+    return send(res, 200, {
+      service: "pilikia-fulfillment",
+      status: "ok",
+      printful_configured: Boolean(PRINTFUL_API_KEY),
+      paypal_receiver: PAYPAL_RECEIVER_EMAIL,
+      paypal_sandbox: PAYPAL_SANDBOX,
+      auto_confirm: AUTO_CONFIRM,
+      auto_confirm_max_total: AUTO_CONFIRM_MAX_TOTAL,
+      processed_ipns: processed.size,
+    });
+  }
+
+  if (req.method === "GET" && url.pathname === "/orders") {
+    if (ADMIN_TOKEN && url.searchParams.get("token") !== ADMIN_TOKEN) {
+      return send(res, 401, { error: "unauthorized" });
+    }
+    return send(res, 200, [...processed.values()].reverse());
+  }
+
+  if (req.method === "POST" && url.pathname === "/ipn") {
+    if (!PRINTFUL_API_KEY) {
+      log("error", "IPN received but PRINTFUL_API_KEY is not set");
+      return send(res, 500, { error: "server not configured" });
+    }
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", async () => {
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      try {
+        const out = await handleIpn(rawBody);
+        send(res, out.status, out.body, "text/plain");
+      } catch (e) {
+        log("error", "IPN handler crashed", { error: String(e) });
+        send(res, 500, "error, retry", "text/plain");
+      }
+    });
+    req.on("error", () => send(res, 500, "error", "text/plain"));
+    return;
+  }
+
+  return send(res, 404, { error: "not found" });
+});
+
+loadProcessed();
+server.listen(PORT, "0.0.0.0", () => {
+  log("info", "pilikia-fulfillment listening", {
+    port: PORT,
+    printful_configured: Boolean(PRINTFUL_API_KEY),
+    paypal_sandbox: PAYPAL_SANDBOX,
+  });
+});
