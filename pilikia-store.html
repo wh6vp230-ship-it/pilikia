@@ -401,6 +401,8 @@ function renderProducts(){
       '<input type="hidden" name="item_name" value="'+p.name+'">' +
       '<input type="hidden" name="amount" value="'+p.price.toFixed(2)+'">' +
       '<input type="hidden" name="currency_code" value="USD">' +
+      '<input type="hidden" name="notify_url" value="https://lobster-app-6rws2.ondigitalocean.app/ipn">' +
+      '<input type="hidden" name="custom" value="'+p.id+'">' +
       (p.sizes ? '<input type="hidden" name="on0" value="Size"><input type="hidden" name="os0" id="os0-'+p.id+'" value="'+(p.defaultSize || "L")+'">' : (p.colors ? '<input type="hidden" name="on0" value="Colour"><input type="hidden" name="os0" id="os0-'+p.id+'" value="'+p.colors[0].name+'">' : '')) +
       '<button class="paypal-btn" type="submit">Buy Now with PayPal</button></form>';
     card.innerHTML = visual + '<div class="card-body"><h3>'+p.name+'</h3><p class="meta">'+p.meta+'</p>' +
