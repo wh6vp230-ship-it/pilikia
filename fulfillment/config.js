@@ -14,7 +14,7 @@
 // PRICES
 // ------
 // "prices" lists every amount (USD) the store has charged for that product:
-// the current sale price first, then the regular price. PayPal sends the
+// the current sale price first, then the regular price, then the XL/2XL price. PayPal sends the
 // amount the customer actually paid; the backend only auto-confirms a
 // Printful order when the paid amount matches one of these. If you change
 // a price on the store, add the new price here (and redeploy) or orders
@@ -61,32 +61,32 @@ module.exports = {
   products: {
     tee: {
       name: "Unisex T-Shirt",
-      prices: [25.2, 28.0],
+      prices: [25.2, 28.0, 38.0],
       variants: { S: 5683314889, M: 5683314890, L: 5683314891, XL: 5683314892, "2XL": 5683314893 },
     },
     "phd-vintage": {
       name: "(P,H,D) Vintage Tee",
-      prices: [25.2, 28.0],
+      prices: [25.2, 28.0, 38.0],
       variants: { S: 5683315328, M: 5683315329, L: 5683315330, XL: 5683315331, "2XL": 5683315332 },
     },
     "phd-reddirt": {
       name: "(P,H,D) Red Dirt Road Tee",
-      prices: [25.2, 28.0],
+      prices: [25.2, 28.0, 38.0],
       variants: { S: 5683315975, M: 5683315976, L: 5683315977, XL: 5683315978, "2XL": 5683315979 },
     },
     hoodie: {
       name: "Classic Unisex Pullover Hoodie",
-      prices: [45.0, 50.0],
+      prices: [45.0, 50.0, 60.0],
       variants: { S: 5683316596, M: 5683316597, L: 5683316598, XL: 5683316599, "2XL": 5683316600 },
     },
     "phd-vintage-hoodie": {
       name: "(P,H,D) Vintage Hoodie",
-      prices: [45.0, 50.0],
+      prices: [45.0, 50.0, 60.0],
       variants: { S: 5683316990, M: 5683316991, L: 5683316992, XL: 5683316993, "2XL": 5683316994 },
     },
     "phd-reddirt-hoodie": {
       name: "(P,H,D) Red Dirt Road Hoodie",
-      prices: [45.0, 50.0],
+      prices: [45.0, 50.0, 60.0],
       variants: { S: 5683323461, M: 5683323462, L: 5683323463, XL: 5683323464, "2XL": 5683323465 },
     },
     cap: {
