@@ -34,6 +34,26 @@ module.exports = {
   // Printful shipping method for every order: STANDARD, EXPRESS or OVERNIGHT.
   printfulShipping: "STANDARD",
 
+  // Who fulfills each store product.
+  //   "caleb"    — Blank Canvas (Caleb, digital@blankcanvascustom.com)
+  //                prints the item and ships it to the customer. The
+  //                backend emails him the order instead of touching
+  //                Printful. Decided Dec 7, 2026.
+  //   "printful" — the existing Printful flow (draft first, auto-confirm
+  //                within the safety cap). Only the cap stays here:
+  //                the cap is embroidered, which Blank Canvas does not do.
+  calebEmail: "digital@blankcanvascustom.com",
+
+  fulfillBy: {
+    tee: "caleb",
+    "phd-vintage": "caleb",
+    "phd-reddirt": "caleb",
+    hoodie: "caleb",
+    "phd-vintage-hoodie": "caleb",
+    "phd-reddirt-hoodie": "caleb",
+    cap: "printful",
+  },
+
   // Store product id -> Printful sync variant ids.
   // The store product ids are the ones in pilikia-store.html (PRODUCTS list).
   // The cap has one size only, so its variant key is the colour (Cranberry / Stone).

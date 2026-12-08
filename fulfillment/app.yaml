@@ -39,6 +39,8 @@ services:
         value: production
       - key: PAYPAL_RECEIVER_EMAIL
         value: vevencio121881@gmail.com
+      - key: GMAIL_USER
+        value: vevencio121881@gmail.com
       - key: AUTO_CONFIRM
         value: "true"
       - key: AUTO_CONFIRM_MAX_TOTAL
@@ -46,6 +48,11 @@ services:
       - key: PRINTFUL_SHIPPING
         value: STANDARD
       # Secrets — set these in the DigitalOcean dashboard, never in this file:
-      #   PRINTFUL_API_KEY   (required, SECRET, RUN_TIME scope)
+      #   PRINTFUL_API_KEY   (required for cap orders, SECRET, RUN_TIME scope)
+      #   GMAIL_APP_PASSWORD (required for tee/hoodie orders, SECRET, RUN_TIME
+      #                      scope) — Gmail app password for GMAIL_USER:
+      #                      Google Account > Security > 2-Step Verification
+      #                      on > App passwords > 16-character password.
+      #                      Never paste it in chat or commit it.
       #   ADMIN_TOKEN        (optional, SECRET, RUN_TIME scope)
       #   PAYPAL_SANDBOX     (optional, "true" only while testing)

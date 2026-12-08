@@ -5,32 +5,48 @@
 //   2. Verifies each IPN with PayPal (posts it back; PayPal must answer VERIFIED).
 //   3. Checks the payment is Completed, paid to Vevencio's PayPal account,
 //      in USD, for an amount the store charges for that product.
-//   4. Creates the matching order in Printful (as a DRAFT first), then
-//      confirms it — but only when Printful's total is within the safety cap
-//      in config.js. Above the cap, or on any amount mismatch, the order
-//      stays a draft in Printful for Vevencio to review.
-//   5. Dedupes by PayPal transaction id, so a retried IPN never creates a
-//      second Printful order.
+//   4. Routes the order by product (config.js fulfillBy):
+//      - Tees + hoodies -> email to Caleb at Blank Canvas
+//        (digital@blankcanvascustom.com). He prints the item and ships
+//        it to the customer. Decided Dec 7, 2026.
+//      - Cap -> Printful (as a DRAFT first), then confirmed — but only
+//        when Printful's total is within the safety cap in config.js.
+//        Above the cap, or on any amount mismatch, the order stays a
+//        draft in Printful for Vevencio to review.
+//   5. Dedupes by PayPal transaction id, so a retried IPN never creates
+//      a second Printful order or a second email to Caleb.
 //
-// Zero dependencies — only Node.js built-ins. Node 18+ required (global fetch).
+// Dependencies: nodemailer (Gmail SMTP for the Caleb emails) only.
+// Node 18+ required (global fetch).
 //
 // Environment variables (set these in DigitalOcean App Platform as secrets):
-//   PRINTFUL_API_KEY        Required. Printful Dashboard > Settings > API.
+//   PRINTFUL_API_KEY        Required for cap orders. Printful Dashboard > Settings > API.
+//   GMAIL_USER              Gmail account the Caleb emails send from.
+//                           Default: vevencio121881@gmail.com
+//   GMAIL_APP_PASSWORD      Gmail app password for GMAIL_USER (SECRET).
+//                           Google Account > Security > 2-Step Verification
+//                           on > App passwords > 16-character password.
+//                           Required for tee/hoodie orders. Never in code.
+//   GMAIL_TRANSPORT         Test only: "json" makes nodemailer use its JSON
+//                           transport (no real email is sent). Never set
+//                           this in production.
 //   PAYPAL_RECEIVER_EMAIL   Default: vevencio121881@gmail.com
 //   PAYPAL_SANDBOX          "true" to verify IPNs against PayPal sandbox.
-//   AUTO_CONFIRM            "true" (default) or "false". When false, orders
-//                           are left as drafts in Printful, never confirmed.
+//   AUTO_CONFIRM            "true" (default) or "false". When false, cap
+//                           orders are left as drafts in Printful, never
+//                           confirmed.
 //   AUTO_CONFIRM_MAX_TOTAL  USD cap for auto-confirm. Default: 100.
 //   PRINTFUL_SHIPPING       STANDARD (default), EXPRESS or OVERNIGHT.
 //   ADMIN_TOKEN             Optional. If set, GET /orders needs ?token=...
 //   DATA_FILE               Where processed orders are recorded.
 //                           Default: ./orders.json (best effort — App
 //                           Platform containers are ephemeral, so the real
-//                           record is the App Platform log + Printful).
+//                           record is the App Platform log + Printful / Gmail).
 
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const nodemailer = require("nodemailer");
 const config = require("./config");
 
 const PORT = parseInt(process.env.PORT || "8080", 10);
@@ -43,6 +59,9 @@ const PAYPAL_SANDBOX = process.env.PAYPAL_SANDBOX === "true";
 const PAYPAL_VERIFY_URL = PAYPAL_SANDBOX
   ? "https://ipnpb.sandbox.paypal.com/cgi-bin/webscr"
   : "https://ipnpb.paypal.com/cgi-bin/webscr";
+const GMAIL_USER = process.env.GMAIL_USER || "vevencio121881@gmail.com";
+const GMAIL_APP_PASSWORD = process.env.GMAIL_APP_PASSWORD || "";
+const GMAIL_TRANSPORT = process.env.GMAIL_TRANSPORT || "";
 const AUTO_CONFIRM = process.env.AUTO_CONFIRM !== "false";
 const AUTO_CONFIRM_MAX_TOTAL = parseFloat(
   process.env.AUTO_CONFIRM_MAX_TOTAL || String(config.autoConfirmMaxTotal)
@@ -69,7 +88,8 @@ function log(level, msg, extra) {
 
 // txn_id -> record. Loaded from DATA_FILE at startup; appended as orders
 // are handled. This is the dedupe store: an IPN with a txn_id already here
-// is acknowledged and ignored, so PayPal retries can never double-order.
+// is acknowledged and ignored, so PayPal retries can never double-order
+// in Printful or double-email Caleb.
 const processed = new Map();
 
 function loadProcessed() {
@@ -98,6 +118,95 @@ function recordOrder(rec) {
     // Best effort only — the App Platform log is the durable record.
     log("warn", "could not write orders file", { error: String(e) });
   }
+}
+
+// ---------------------------------------------------------------------------
+// Caleb email (Blank Canvas) via Gmail SMTP
+// ---------------------------------------------------------------------------
+
+// True when this server can send the Caleb order emails: either the
+// Gmail app password is set, or the test-only JSON transport is on.
+function calebEmailConfigured() {
+  if (GMAIL_TRANSPORT === "json") return true;
+  return Boolean(GMAIL_USER && GMAIL_APP_PASSWORD);
+}
+
+let transporter = null;
+function getTransporter() {
+  if (transporter) return transporter;
+  if (GMAIL_TRANSPORT === "json") {
+    // Test only: captures the message as JSON, sends nothing.
+    transporter = nodemailer.createTransport({ jsonTransport: true });
+  } else {
+    transporter = nodemailer.createTransport({
+      host: "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD },
+    });
+  }
+  return transporter;
+}
+
+// Every email this server sends, in memory (mail options + nodemailer
+// info). Lets tests — and GET /orders records — see what went out.
+// In production the App Platform log is the durable record.
+const sentEmails = [];
+function getSentEmails() {
+  return sentEmails;
+}
+
+// Build the order email for Caleb. Order facts only — no payment or
+// shipping terms are invented here; how Caleb is paid and who covers
+// shipping are settled with him separately.
+function buildCalebEmail({ product, size, colour, paid, amountOk, recipient, txnId, f }) {
+  const needsReview = !amountOk;
+  const subject =
+    (needsReview ? "NEEDS REVIEW — " : "") +
+    `New 'A'ohe Pilikia store order — ${product.name} ${size} (PayPal ${txnId})`;
+  const lines = [];
+  if (needsReview) {
+    lines.push(
+      `WARNING: amount paid ($${paid.toFixed(2)}) does not match the store price for this product ` +
+        `(expected $${product.prices.map((p) => p.toFixed(2)).join(" or $")}). ` +
+        `Please check with Vevencio before printing.`,
+      ""
+    );
+  }
+  lines.push("New store order for Blank Canvas to print and ship.", "");
+  lines.push(`Product: ${product.name}`);
+  lines.push(`Size: ${size}`);
+  if (colour) lines.push(`Colour: ${colour}`);
+  lines.push(`Quantity: 1`);
+  lines.push(`Amount paid: $${paid.toFixed(2)} USD`);
+  lines.push("");
+  lines.push(`Customer: ${recipient.name}`);
+  lines.push(`Ship to: ${recipient.address1}`);
+  if (recipient.address2) lines.push(`         ${recipient.address2}`);
+  lines.push(`         ${recipient.city}, ${recipient.state_code} ${recipient.zip}`);
+  lines.push(`         ${recipient.country_code}`);
+  lines.push(`Email: ${recipient.email}`);
+  if (recipient.phone) lines.push(`Phone: ${recipient.phone}`);
+  lines.push("");
+  lines.push(`PayPal transaction: ${txnId}`);
+  lines.push(`Payment date: ${f.payment_date || new Date().toISOString()}`);
+  return {
+    from: GMAIL_USER,
+    to: config.calebEmail,
+    subject,
+    text: lines.join("\n"),
+  };
+}
+
+async function emailCaleb(mailOptions) {
+  const info = await getTransporter().sendMail(mailOptions);
+  sentEmails.push({ mailOptions, info });
+  log("info", "order email sent to Blank Canvas", {
+    to: config.calebEmail,
+    subject: mailOptions.subject,
+    message_id: info && info.messageId,
+  });
+  return info;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,6 +318,122 @@ function parseForm(rawBody) {
 }
 
 // ---------------------------------------------------------------------------
+// Printful fulfillment (cap only)
+// ---------------------------------------------------------------------------
+
+async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, amountOk, recipient }) {
+  // Create the Printful order as a DRAFT (confirm: false).
+  let order;
+  try {
+    order = await printful("/orders", "POST", {
+      recipient,
+      items: [{ sync_variant_id: syncVariantId, quantity: 1 }],
+      external_id: txnId,
+      shipping: PRINTFUL_SHIPPING,
+      confirm: false,
+    });
+  } catch (e) {
+    // A retry after a partial failure can hit a duplicate external_id.
+    // Fetch the existing order instead of creating a second one.
+    if (e.status === 400 || e.status === 409) {
+      try {
+        order = await printful(`/orders/@${txnId}`, "GET");
+        log("info", "reusing existing Printful order for txn", {
+          txn_id: txnId,
+          printful_order_id: order.id,
+        });
+      } catch (e2) {
+        log("error", "Printful order create failed", {
+          txn_id: txnId,
+          error: String(e),
+        });
+        return { status: 500, body: "printful error, retry" };
+      }
+    } else {
+      log("error", "Printful order create failed", {
+        txn_id: txnId,
+        error: String(e),
+      });
+      return { status: 500, body: "printful error, retry" };
+    }
+  }
+
+  const printfulOrderId = order.id;
+  log("info", "Printful draft order created", {
+    txn_id: txnId,
+    printful_order_id: printfulOrderId,
+    product: found.productId,
+    size: found.size,
+    paid,
+  });
+
+  // Confirm, but only when it is safe: amount matched, auto-confirm is
+  // on, and Printful's total is within the cap.
+  let confirmed = false;
+  let total = null;
+  if (AUTO_CONFIRM && amountOk) {
+    const fresh = await waitForCosts(printfulOrderId).catch((e) => {
+      log("warn", "cost check failed, leaving draft", {
+        txn_id: txnId,
+        error: String(e),
+      });
+      return null;
+    });
+    if (fresh && fresh.costs && typeof fresh.costs.total === "number") {
+      total = fresh.costs.total;
+      if (total <= AUTO_CONFIRM_MAX_TOTAL) {
+        try {
+          await printful(`/orders/${printfulOrderId}/confirm`, "POST");
+          confirmed = true;
+          log("info", "Printful order confirmed (auto)", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            total,
+          });
+        } catch (e) {
+          log("warn", "Printful confirm failed, left as draft", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            error: String(e),
+          });
+        }
+      } else {
+        log("warn", "Printful total above auto-confirm cap, left as draft", {
+          txn_id: txnId,
+          printful_order_id: printfulOrderId,
+          total,
+          cap: AUTO_CONFIRM_MAX_TOTAL,
+        });
+      }
+    } else {
+      log("warn", "costs not ready, left as draft for manual confirm", {
+        txn_id: txnId,
+        printful_order_id: printfulOrderId,
+      });
+    }
+  } else if (!amountOk) {
+    log("warn", "paid amount does not match store price, left as draft", {
+      txn_id: txnId,
+      printful_order_id: printfulOrderId,
+      paid,
+      expected: product.prices,
+    });
+  }
+
+  recordOrder({
+    txn_id: txnId,
+    outcome: confirmed ? "confirmed" : "draft",
+    product: found.productId,
+    size: found.size,
+    paid,
+    printful_order_id: printfulOrderId,
+    printful_total: total,
+    ts: new Date().toISOString(),
+  });
+  return { status: 200, body: confirmed ? "confirmed" : "draft" };
+}
+
+// ---------------------------------------------------------------------------
 // IPN handler
 // ---------------------------------------------------------------------------
 
@@ -220,7 +445,8 @@ async function handleIpn(rawBody) {
     return { status: 400, body: "missing txn_id" };
   }
 
-  // Dedupe first: a retried IPN must never create a second Printful order.
+  // Dedupe first: a retried IPN must never create a second Printful order
+  // or a second email to Caleb.
   if (processed.has(txnId)) {
     log("info", "duplicate IPN ignored", { txn_id: txnId });
     return { status: 200, body: "already processed" };
@@ -304,7 +530,7 @@ async function handleIpn(rawBody) {
   const syncVariantId = product.variants[found.size];
 
   if (!syncVariantId) {
-    log("warn", "no Printful sync variant mapped for this product/size", {
+    log("warn", "no sync variant mapped for this product/size", {
       txn_id: txnId,
       product: found.productId,
       size: found.size,
@@ -320,8 +546,8 @@ async function handleIpn(rawBody) {
   }
 
   // 5. Amount check. The store charges one of the listed prices for this
-  // product. On a mismatch, still create the Printful order as a DRAFT
-  // (so nothing is lost) but never auto-confirm it.
+  // product. A mismatch never auto-confirms a Printful order; for Caleb
+  // it still emails, but flagged NEEDS REVIEW (see step 7).
   const paid = parseFloat(f.mc_gross || "0");
   const amountOk = product.prices.some(
     (p) => Math.abs(p - paid) < 0.005
@@ -358,115 +584,81 @@ async function handleIpn(rawBody) {
     return { status: 200, body: "missing address" };
   }
 
-  // 7. Create the Printful order as a DRAFT (confirm: false).
-  let order;
-  try {
-    order = await printful("/orders", "POST", {
-      recipient,
-      items: [{ sync_variant_id: syncVariantId, quantity: 1 }],
-      external_id: txnId,
-      shipping: PRINTFUL_SHIPPING,
-      confirm: false,
-    });
-  } catch (e) {
-    // A retry after a partial failure can hit a duplicate external_id.
-    // Fetch the existing order instead of creating a second one.
-    if (e.status === 400 || e.status === 409) {
-      try {
-        order = await printful(`/orders/@${txnId}`, "GET");
-        log("info", "reusing existing Printful order for txn", {
-          txn_id: txnId,
-          printful_order_id: order.id,
-        });
-      } catch (e2) {
-        log("error", "Printful order create failed", {
-          txn_id: txnId,
-          error: String(e),
-        });
-        return { status: 500, body: "printful error, retry" };
-      }
-    } else {
-      log("error", "Printful order create failed", {
-        txn_id: txnId,
-        error: String(e),
-      });
-      return { status: 500, body: "printful error, retry" };
-    }
-  }
+  // 7. Route: tees/hoodies go to Caleb by email; the cap goes to Printful.
+  //    Per-route gating: a route whose service is not configured answers
+  //    500 so PayPal retries later, instead of losing the order.
+  const route = config.fulfillBy[found.productId] || "printful";
 
-  const printfulOrderId = order.id;
-  log("info", "Printful draft order created", {
-    txn_id: txnId,
-    printful_order_id: printfulOrderId,
-    product: found.productId,
-    size: found.size,
-    paid,
-  });
-
-  // 8. Confirm, but only when it is safe: amount matched, auto-confirm is
-  // on, and Printful's total is within the cap.
-  let confirmed = false;
-  let total = null;
-  if (AUTO_CONFIRM && amountOk) {
-    const fresh = await waitForCosts(printfulOrderId).catch((e) => {
-      log("warn", "cost check failed, leaving draft", {
+  if (route === "caleb") {
+    if (!calebEmailConfigured()) {
+      log("error", "Caleb order received but Gmail is not configured", {
         txn_id: txnId,
-        error: String(e),
       });
-      return null;
-    });
-    if (fresh && fresh.costs && typeof fresh.costs.total === "number") {
-      total = fresh.costs.total;
-      if (total <= AUTO_CONFIRM_MAX_TOTAL) {
-        try {
-          await printful(`/orders/${printfulOrderId}/confirm`, "POST");
-          confirmed = true;
-          log("info", "Printful order confirmed (auto)", {
-            txn_id: txnId,
-            printful_order_id: printfulOrderId,
-            total,
-          });
-        } catch (e) {
-          log("warn", "Printful confirm failed, left as draft", {
-            txn_id: txnId,
-            printful_order_id: printfulOrderId,
-            error: String(e),
-          });
-        }
-      } else {
-        log("warn", "Printful total above auto-confirm cap, left as draft", {
-          txn_id: txnId,
-          printful_order_id: printfulOrderId,
-          total,
-          cap: AUTO_CONFIRM_MAX_TOTAL,
-        });
-      }
-    } else {
-      log("warn", "costs not ready, left as draft for manual confirm", {
-        txn_id: txnId,
-        printful_order_id: printfulOrderId,
-      });
+      return { status: 500, body: "caleb email not configured, retry" };
     }
-  } else if (!amountOk) {
-    log("warn", "paid amount does not match store price, left as draft", {
-      txn_id: txnId,
-      printful_order_id: printfulOrderId,
+    // option_selection2 carries a second option (e.g. colour) when the
+    // button has one; size is always option_selection1.
+    const colour = (f.option_selection2 || "").trim() || null;
+    const mailOptions = buildCalebEmail({
+      product,
+      size: found.size,
+      colour,
       paid,
-      expected: product.prices,
+      amountOk,
+      recipient,
+      txnId,
+      f,
     });
+    let info;
+    try {
+      info = await emailCaleb(mailOptions);
+    } catch (e) {
+      // Do NOT record the txn: returning 500 makes PayPal retry, and the
+      // retry sends the email then. Recording it would lose the order.
+      log("error", "failed to email Blank Canvas order", {
+        txn_id: txnId,
+        error: String(e),
+      });
+      return { status: 500, body: "email error, retry" };
+    }
+    if (!amountOk) {
+      log("warn", "Caleb order emailed with amount mismatch", {
+        txn_id: txnId,
+        paid,
+        expected: product.prices,
+      });
+    }
+    recordOrder({
+      txn_id: txnId,
+      outcome: amountOk ? "emailed_caleb" : "emailed_caleb_amount_mismatch",
+      product: found.productId,
+      size: found.size,
+      paid,
+      caleb_message_id: info && info.messageId,
+      ts: new Date().toISOString(),
+    });
+    return {
+      status: 200,
+      body: amountOk ? "emailed_caleb" : "emailed_caleb_amount_mismatch",
+    };
   }
 
-  recordOrder({
-    txn_id: txnId,
-    outcome: confirmed ? "confirmed" : "draft",
-    product: found.productId,
-    size: found.size,
+  // 8. Printful route (cap only).
+  if (!PRINTFUL_API_KEY) {
+    log("error", "Printful order received but PRINTFUL_API_KEY is not set", {
+      txn_id: txnId,
+    });
+    return { status: 500, body: "printful not configured, retry" };
+  }
+  return fulfillViaPrintful({
+    txnId,
+    found,
+    product,
+    syncVariantId,
     paid,
-    printful_order_id: printfulOrderId,
-    printful_total: total,
-    ts: new Date().toISOString(),
+    amountOk,
+    recipient,
   });
-  return { status: 200, body: confirmed ? "confirmed" : "draft" };
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +686,9 @@ const server = http.createServer(async (req, res) => {
       service: "pilikia-fulfillment",
       status: "ok",
       printful_configured: Boolean(PRINTFUL_API_KEY),
+      caleb_email: config.calebEmail,
+      caleb_email_configured: calebEmailConfigured(),
+      fulfillment: config.fulfillBy,
       paypal_receiver: PAYPAL_RECEIVER_EMAIL,
       paypal_sandbox: PAYPAL_SANDBOX,
       auto_confirm: AUTO_CONFIRM,
@@ -510,10 +705,6 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/ipn") {
-    if (!PRINTFUL_API_KEY) {
-      log("error", "IPN received but PRINTFUL_API_KEY is not set");
-      return send(res, 500, { error: "server not configured" });
-    }
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", async () => {
@@ -534,10 +725,18 @@ const server = http.createServer(async (req, res) => {
 });
 
 loadProcessed();
-server.listen(PORT, "0.0.0.0", () => {
-  log("info", "pilikia-fulfillment listening", {
-    port: PORT,
-    printful_configured: Boolean(PRINTFUL_API_KEY),
-    paypal_sandbox: PAYPAL_SANDBOX,
+
+// Only listen when run directly (node server.js). Required as a module
+// (e.g. by test-caleb.js), it exports the server + handler instead.
+if (require.main === module) {
+  server.listen(PORT, "0.0.0.0", () => {
+    log("info", "pilikia-fulfillment listening", {
+      port: PORT,
+      printful_configured: Boolean(PRINTFUL_API_KEY),
+      caleb_email_configured: calebEmailConfigured(),
+      paypal_sandbox: PAYPAL_SANDBOX,
+    });
   });
-});
+}
+
+module.exports = { server, handleIpn, getSentEmails };

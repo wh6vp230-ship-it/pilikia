@@ -1,8 +1,15 @@
 # Pilikia store — automatic fulfillment
 
 When a customer pays on the store with **Buy Now with PayPal**, this small
-backend sends the order straight to **Printful** on its own. Printful
-prints it and ships it to the customer. Vevencio does not touch it.
+backend fulfills the order on its own — no one has to touch it:
+
+- **Tees and hoodies → Blank Canvas (Caleb).** The backend emails Caleb
+  (digital@blankcanvascustom.com) the item, size, and customer shipping
+  address, and he prints it and ships it to the customer. Decided Dec 7,
+  2026.
+- **Cap → Printful.** The cap is embroidered, which Blank Canvas does not
+  do, so cap orders still go through the existing Printful flow (draft
+  first, auto-confirm within the $100 safety cap).
 
 ## How it works
 
@@ -23,29 +30,53 @@ Backend checks: payment Completed, correct receiver, USD,
 amount matches the store price for that product
         |
         v
-Backend creates the order in Printful as a DRAFT
-        |
-        v
-If Printful's total is within the safety cap ($100), backend
-confirms it -> Printful charges Vevencio's Printful billing
-method and starts production. Above the cap, or on any amount
-mismatch, the order stays a DRAFT in Printful for review.
+              +---- tee / hoodie ----+      +---- cap ----+
+              |                      |      |             |
+              v                      v      v             v
+   Email Caleb the order      Create the order in
+   (item, size, customer      Printful as a DRAFT
+   shipping address)          |
+                              v
+                       If Printful's total is within
+                       the safety cap ($100), confirm
+                       it -> Printful charges
+                       Vevencio's Printful billing
+                       method and starts production.
+                       Above the cap, or on any amount
+                       mismatch, the order stays a
+                       DRAFT in Printful for review.
 ```
 
-One PayPal button = one product = one Printful order. The store's
+One PayPal button = one product = one fulfillment. The store's
 multi-item cart does **not** go through PayPal (it only downloads an
 order summary), so this backend covers the per-product **Buy Now with
 PayPal** buttons only. That is all 7 buyable products on the store.
+
+## Routing table
+
+| Store product | Fulfills via | Why |
+| --- | --- | --- |
+| `tee` — Unisex T-Shirt | Caleb (email) | Blank Canvas prints + ships |
+| `phd-vintage` — (P,H,D) Vintage Tee | Caleb (email) | Blank Canvas prints + ships |
+| `phd-reddirt` — (P,H,D) Red Dirt Road Tee | Caleb (email) | Blank Canvas prints + ships |
+| `hoodie` — Classic Unisex Pullover Hoodie | Caleb (email) | Blank Canvas prints + ships |
+| `phd-vintage-hoodie` — (P,H,D) Vintage Hoodie | Caleb (email) | Blank Canvas prints + ships |
+| `phd-reddirt-hoodie` — (P,H,D) Red Dirt Road Hoodie | Caleb (email) | Blank Canvas prints + ships |
+| `cap` — ‘A‘ohe Pilikia Ball Cap | Printful | Embroidered — Blank Canvas does not embroider |
+
+The routing lives in `config.js` (`fulfillBy` + `calebEmail`). To move a
+product between Caleb and Printful, change one word there and redeploy.
 
 ## What this folder contains
 
 | File | What it is |
 | --- | --- |
-| `server.js` | The backend. Node.js, zero dependencies. |
-| `config.js` | Product → Printful variant mapping. **Fill in the sync_variant_id numbers here** (see step 2). |
-| `package.json` | `npm start` runs the server. |
+| `server.js` | The backend. Node.js + nodemailer (Gmail SMTP for the Caleb emails). |
+| `config.js` | Product → fulfillment route (`fulfillBy`) + Printful variant mapping. **Fill in the sync_variant_id numbers here** (see step 2). |
+| `package.json` | `npm start` runs the server. `npm test` runs the local tests. |
 | `app.yaml` | DigitalOcean App Platform spec ($5/month container). |
 | `get-variant-ids.js` | Read-only helper: lists your Printful products + variant IDs so you can fill in `config.js`. |
+| `test-caleb.js` | Local tests (no real email, no real Printful calls). Run with `npm test`. |
 
 ## Cost
 
@@ -53,8 +84,13 @@ PayPal** buttons only. That is all 7 buyable products on the store.
   `apps-s-1vcpu-0.5gb`, 1 shared vCPU, 512 MiB RAM, 50 GiB transfer).
   Billed monthly; there is no yearly plan or discount for App Platform.
 - **The store itself stays free** (static site, App Platform free tier).
+- **Gmail (Caleb emails): $0.** The backend sends order emails through
+  Vevencio's own Gmail account with an app password. No email service
+  to pay for. (Resend was considered and rejected: it would need the
+  aohepilikia.org domain verified by DNS before it could mail Caleb,
+  and it would be a new service to manage. Gmail needs nothing new.)
 - **Printful: no monthly fee.** You only pay per order (product +
-  shipping) when an order is confirmed — charged to the billing method
+  shipping) when a cap order is confirmed — charged to the billing method
   on your Printful account.
 - **PayPal: no monthly fee.** Normal per-sale fee only.
 
@@ -91,6 +127,20 @@ PayPal** buttons only. That is all 7 buyable products on the store.
   times over 4 days if your server does not answer 200 — so this
   backend dedupes by `txn_id` and never creates a second Printful
   order for a retried IPN.
+- **Gmail SMTP for the Caleb emails:** the backend sends with
+  **nodemailer** (the only dependency, pinned to the 6.x line for
+  Node 18) through `smtp.gmail.com` (port 465, SSL) using a Gmail
+  **app password** — a 16-character password made for one app, not
+  the Google account password. The sending account is
+  `vevencio121881@gmail.com` (`GMAIL_USER`), the password is the
+  `GMAIL_APP_PASSWORD` secret in DigitalOcean. The email goes to
+  Caleb at `digital@blankcanvascustom.com` with subject
+  `New 'A'ohe Pilikia store order — <Product> <Size> (PayPal <txn_id>)`
+  and the item, size, colour (if the IPN carries one), amount paid,
+  customer name, full shipping address, customer email, phone (if
+  present), transaction id and date. If the amount paid does not match
+  the store price, the email still goes out but flagged
+  `NEEDS REVIEW —` in the subject with a warning line on top.
 - **DigitalOcean App Platform:** deploy from GitHub, Node.js buildpack
   auto-detects the app (`npm install` / `npm start`), secrets go in
   Settings → Environment Variables (mark as SECRET, RUN_TIME scope)
@@ -114,6 +164,26 @@ PayPal** buttons only. That is all 7 buyable products on the store.
    Shopify/Etsy, the API token may not see the sync products — in
    that case create a new store of the Manual/API type in Printful
    and design the products there (or ask MJ for help).
+
+### Step 1b — Create the Gmail app password (Vevencio)
+
+The tee/hoodie orders reach Caleb by email from your Gmail account.
+That needs an **app password** — a separate 16-character password for
+this backend only. It is NOT your Google password, and it does NOT
+exist yet: you make it now.
+
+1. Sign in to Google as **vevencio121881@gmail.com**.
+2. Go to **Google Account → Security**.
+3. Turn on **2-Step Verification** if it is not already on (Google
+   requires it before you can make an app password).
+4. Under 2-Step Verification, open **App passwords**.
+5. Create one and name it something like `pilikia-fulfillment`.
+   Google shows a **16-character password** — copy it immediately,
+   it is shown only once.
+6. Do NOT paste it in chat. You will enter it in DigitalOcean
+   (step 4) as the `GMAIL_APP_PASSWORD` secret.
+7. If you ever need to stop the backend sending mail, delete that
+   app password in Google — your Google password stays unchanged.
 
 ### Step 2 — Fill in the variant IDs (Vevencio, with MJ)
 
@@ -147,12 +217,12 @@ product and size. The 7 store products and their sizes:
 | `phd-reddirt-hoodie` — (P,H,D) Red Dirt Road Hoodie | S, M, L, XL, 2XL | Gildan 18500 dark chocolate, back print |
 | `cap` — ‘A‘ohe Pilikia Ball Cap | One size | Yupoong 6245CM, Cranberry **or** Stone — see note |
 
-**Cap note — one decision needed.** The store sells ONE cap product,
-but Printful has TWO cap templates (Cranberry and Stone/cream).
-Pick which colour the store's cap orders should print as, and put
-that template's sync variant id in `config.js` under `cap`. (If you
-want both colours sold separately, the store needs a colour choice
-for the cap first — ask MJ.)
+**Cap note — both colours already work.** The store sells ONE cap product,
+but Printful has TWO cap templates (Cranberry and Stone/cream). Both
+sync variant ids are already in `config.js`, and the store's PayPal
+button sends the colour the customer picked (`os0` → `option_selection1`),
+so a Cranberry order prints Cranberry and a Stone order prints Stone.
+No decision needed.
 
 **Prices:** `config.js` already lists each product's sale price and
 regular price (tee $25.20 / $28.00, hoodie $45.00 / $50.00, cap
@@ -185,6 +255,9 @@ repo:
 5. **Environment Variables** (Settings → Environment Variables):
    - `PRINTFUL_API_KEY` = your token from step 1. Mark it as a
      **SECRET** (encrypted). Scope: RUN_TIME.
+   - `GMAIL_USER` = `vevencio121881@gmail.com`
+   - `GMAIL_APP_PASSWORD` = the 16-character app password from
+     step 1b. Mark it as a **SECRET** (encrypted). Scope: RUN_TIME.
    - `PAYPAL_RECEIVER_EMAIL` = `vevencio121881@gmail.com`
    - `AUTO_CONFIRM` = `true`
    - `AUTO_CONFIRM_MAX_TOTAL` = `100`
@@ -233,9 +306,10 @@ file. (If both are set, the button's `notify_url` wins.)
 
 ### Step 6 — Test before going live (Vevencio, with MJ)
 
-Do this in order. **Nothing is charged until an order is confirmed
+Do this in order. **Nothing is charged until a cap order is confirmed
 in Printful, and the backend never confirms a draft above the $100
-cap.**
+cap. Tee/hoodie orders only send Caleb an email — nothing is printed
+or charged until he acts on it.**
 
 1. **PayPal sandbox first.** In PayPal Developer, use the **IPN
    Simulator**: send a test IPN to `__FULFILLMENT_URL__/ipn` with a
@@ -246,19 +320,23 @@ cap.**
    will fail verification, which is expected — set
    `PAYPAL_SANDBOX=true` while testing, then remove it.)
 2. **Live, draft-only.** Set `AUTO_CONFIRM=false` in DigitalOcean,
-   then buy one item yourself on the store with a real payment.
+   then buy one **cap** yourself on the store with a real payment.
    Check the App Platform logs and the Printful dashboard: a
    **Draft** order should appear with the right product, size and
    shipping address. Do NOT confirm it yet — cancel it in Printful
-   if you do not want it printed. This proves the whole chain
-   (store → PayPal → backend → Printful) with no money spent on
-   printing.
+   if you do not want it printed. Then buy one **tee** yourself:
+   no Printful order should appear, and Caleb should get the order
+   email — ask him to confirm it arrived. This proves the whole chain
+   (store → PayPal → backend → Caleb / Printful) with no money spent
+   on printing.
 3. **Go live.** Set `AUTO_CONFIRM=true` (and remove
-   `PAYPAL_SANDBOX` if you set it). From now on, a paid order is
+   `PAYPAL_SANDBOX` if you set it). From now on, a paid cap order is
    created in Printful and confirmed automatically when its total
-   is within the $100 cap.
+   is within the $100 cap, and a paid tee/hoodie order is emailed to
+   Caleb.
 4. **Check orders:** open `__FULFILLMENT_URL__/orders` (add
-   `?token=...` if you set ADMIN_TOKEN) to see every IPN handled,
+   `?token=...` if you set ADMIN_TOKEN) to see every IPN handled —
+   `emailed_caleb` for tees/hoodies, `confirmed`/`draft` for caps —
    or look in the Printful dashboard → Orders.
 
 ### Step 7 — Going forward
@@ -274,31 +352,42 @@ cap.**
 
 ## Safety built into the backend
 
-- **Draft-first:** every order is created as a draft, then confirmed
+- **Draft-first (cap):** every cap order is created as a draft, then confirmed
   only after Printful's costs are calculated and the total is within
   the cap.
 - **Spending cap:** `AUTO_CONFIRM_MAX_TOTAL` (default $100). Above
-  it, the order stays a draft. Turn auto-confirm off entirely with
+  it, the cap order stays a draft. Turn auto-confirm off entirely with
   `AUTO_CONFIRM=false`.
 - **IPN verification:** every IPN is posted back to PayPal; only a
   `VERIFIED` answer is acted on. A fake/spoofed IPN is ignored.
 - **Payment checks:** only `Completed` payments, only to
   `vevencio121881@gmail.com`, only in USD, and only for an amount the
   store charges for that product. Anything else is logged and left
-  alone (no Printful order).
+  alone (no Printful order, no Caleb email).
 - **Dedupe:** PayPal retries an IPN up to 15 times over 4 days if
   your server does not answer. The backend records each `txn_id`
   and ignores repeats, so a retry can never create a second
-  Printful order.
-- **No secrets in code:** the API key lives only in DigitalOcean
-  environment variables. Never commit it to GitHub or paste it in
-  chat.
+  Printful order or a second email to Caleb.
+- **Amount mismatch (Caleb):** a tee/hoodie paid at the wrong amount
+  still emails Caleb, but flagged `NEEDS REVIEW —` in the subject
+  with a warning line showing paid vs expected, so he checks with
+  Vevencio before printing.
+- **Per-route gating:** a tee/hoodie order answers 500 (so PayPal
+  retries) when Gmail is not configured, and a cap order answers 500
+  when the Printful key is not set — an order is never silently lost
+  because a service is missing.
+- **No secrets in code:** the Printful key and the Gmail app password
+  live only in DigitalOcean environment variables. Never commit them
+  to GitHub or paste them in chat.
 
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
 | --- | --- |
 | `printful_configured: false` on the status page | `PRINTFUL_API_KEY` is not set (or not saved) in DigitalOcean. Set it as a SECRET and redeploy. |
+| `caleb_email_configured: false` on the status page | `GMAIL_APP_PASSWORD` is not set (or not saved) in DigitalOcean. Create the app password (step 1b), set it as a SECRET and redeploy. |
+| Tee/hoodie order never reaches Caleb | Check the status page first: if `caleb_email_configured` is false, see above. If true, check the App Platform logs for `failed to email Blank Canvas order` — a wrong app password shows as an auth error; delete it in Google and make a fresh one (step 1b). The order is NOT lost: PayPal retries the IPN, and the backend answers 500 until the email goes through. |
+| Order shows `emailed_caleb_amount_mismatch` | The customer paid an amount not listed in `config.js` for that product. Caleb's email is flagged `NEEDS REVIEW —` — check with him before he prints. Add the price to `config.js` and redeploy if the price changed. |
 | No IPN arrives at all | `notify_url` is missing/wrong on the store button, or the account-level IPN URL is not set. Check step 5 and the app URL. Test with PayPal's IPN Simulator. |
 | IPN logged as `invalid_ipn` | PayPal did not verify it. If you were testing with sandbox, set `PAYPAL_SANDBOX=true` (and remove it for live). |
 | `unknown_product` / `unmapped_variant` | The `custom` field or `item_name` did not match `config.js`, or a size has no sync variant id. Check the product id/size and fill in the missing variant id. |
@@ -310,16 +399,17 @@ cap.**
 
 ## What still needs Vevencio
 
-1. **Decide the cap colour** (step 2 note): the store sells one cap,
-   Printful has Cranberry and Stone. Pick one for auto-fulfillment.
+1. **Gmail app password** (step 1b) — create it, keep it out of chat.
 2. **Printful API key** (step 1) — generate it, keep it out of chat.
-3. **Fill in `config.js`** with the sync variant ids (step 2).
-4. **Deploy on DigitalOcean** and set the secrets (steps 3–4).
+3. **Deploy on DigitalOcean** and set the secrets (steps 3–4).
    This creates the $5/month charge.
-5. **Wire the PayPal buttons** with `notify_url` + `custom`
+4. **Wire the PayPal buttons** with `notify_url` + `custom`
    (step 5) and commit the store file.
-6. **Test** (step 6): sandbox IPN, then a live draft-only order,
-   then go live.
+5. **Test** (step 6): sandbox IPN, then a live draft-only cap order
+   plus a live tee order to confirm Caleb gets the email, then go live.
+6. **Settle with Caleb** (outside this backend): how he gets paid for
+   each order, and who covers the shipping. The order email carries
+   no payment or shipping terms — only the order facts.
 
 ## What this does NOT cover
 
