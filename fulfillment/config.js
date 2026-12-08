@@ -52,6 +52,7 @@ module.exports = {
     "phd-vintage-hoodie": "caleb",
     "phd-reddirt-hoodie": "caleb",
     cap: "printful",
+    beanie: "printful",
   },
 
   // Store product id -> Printful sync variant ids.
@@ -92,6 +93,11 @@ module.exports = {
       name: "‘A‘ohe Pilikia Ball Cap",
       prices: [28.8, 32.0],
       variants: { Cranberry: 5683320182, Stone: 5683322949 },
+    },
+    beanie: {
+      name: "‘A‘ohe Pilikia Cuffed Beanie",
+      prices: [25.0],
+      variants: { "One size": 5701975780 },
     },
   },
 };
