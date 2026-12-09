@@ -212,9 +212,9 @@ product and size. The 7 store products and their sizes:
 | `tee` — Unisex T-Shirt | S, M, L, XL, 2XL | Bella+Canvas 3001, black, AP logo |
 | `phd-vintage` — (P,H,D) Vintage Tee | S, M, L, XL, 2XL | Bella+Canvas 3001, black, vintage print |
 | `phd-reddirt` — (P,H,D) Red Dirt Road Tee | S, M, L, XL, 2XL | Bella+Canvas 3001, black, red dirt road print |
-| `hoodie` — Classic Unisex Pullover Hoodie | S, M, L, XL, 2XL | Gildan hoodie, dark chocolate, AP logo |
-| `phd-vintage-hoodie` — (P,H,D) Vintage Hoodie | S, M, L, XL, 2XL | Gildan 18500 dark chocolate, back print |
-| `phd-reddirt-hoodie` — (P,H,D) Red Dirt Road Hoodie | S, M, L, XL, 2XL | Gildan 18500 dark chocolate, back print |
+| `hoodie` — Classic Unisex Pullover Hoodie | S, M, L, XL, 2XL | Gildan hoodie, brown, AP logo |
+| `phd-vintage-hoodie` — (P,H,D) Vintage Hoodie | S, M, L, XL, 2XL | Gildan 18500 brown, back print |
+| `phd-reddirt-hoodie` — (P,H,D) Red Dirt Road Hoodie | S, M, L, XL, 2XL | Gildan 18500 brown, back print |
 | `cap` — ‘A‘ohe Pilikia Ball Cap | One size | Yupoong 6245CM, Cranberry **or** Stone — see note |
 
 **Cap note — both colours already work.** The store sells ONE cap product,
