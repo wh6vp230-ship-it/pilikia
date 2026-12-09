@@ -40,8 +40,9 @@ module.exports = {
   //                backend emails him the order instead of touching
   //                Printful. Decided Dec 7, 2026.
   //   "printful" — the existing Printful flow (draft first, auto-confirm
-  //                within the safety cap). Only the cap stays here:
-  //                the cap is embroidered, which Blank Canvas does not do.
+  //                within the safety cap). The cap and beanie stay here
+  //                because they are embroidered, which Blank Canvas does
+  //                not do; the mug and bottle are printed by Printful too.
   calebEmail: "digital@blankcanvascustom.com",
 
   fulfillBy: {
@@ -53,11 +54,15 @@ module.exports = {
     "phd-reddirt-hoodie": "caleb",
     cap: "printful",
     beanie: "printful",
+    mug: "printful",
+    bottle: "printful",
   },
 
   // Store product id -> Printful sync variant ids.
   // The store product ids are the ones in pilikia-store.html (PRODUCTS list).
   // The cap has one size only, so its variant key is the colour (Cranberry / Stone).
+  // Same for the bottle (Black / White). The mug has no size or colour, so
+  // its variant key is "One size" (the backend's default when no option is sent).
   products: {
     tee: {
       name: "Unisex T-Shirt",
@@ -98,6 +103,16 @@ module.exports = {
       name: "‘A‘ohe Pilikia Cuffed Beanie",
       prices: [25.0],
       variants: { "One size": 5701975780 },
+    },
+    mug: {
+      name: "‘A‘ohe Pilikia Mug",
+      prices: [18.0],
+      variants: { "One size": 5705761885 },
+    },
+    bottle: {
+      name: "‘A‘ohe Pilikia Water Bottle",
+      prices: [45.0],
+      variants: { Black: 5705769954, White: 5705769955 },
     },
   },
 };
