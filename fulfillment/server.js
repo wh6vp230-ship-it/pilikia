@@ -36,6 +36,26 @@
 //                           orders are left as drafts in Printful, never
 //                           confirmed.
 //   AUTO_CONFIRM_MAX_TOTAL  USD cap for auto-confirm. Default: 100.
+//   PRINTFUL_COSTS_TIMEOUT_MS
+//                           How long to wait inline for Printful to
+//                           calculate an order's costs before answering
+//                           the IPN. Default: 60000 (60s). If costs are
+//                           still not ready, the order is left as a draft
+//                           and a background retry (below) keeps trying
+//                           to confirm it — see
+//                           PRINTFUL_CONFIRM_RETRY_DELAYS_MS.
+//   PRINTFUL_CONFIRM_RETRY_DELAYS_MS
+//                           Comma-separated delays (ms) between
+//                           background confirm attempts for a draft whose
+//                           costs were not ready, or whose confirm failed
+//                           (e.g. the Printful Wallet had no funds yet).
+//                           Default: "120000,300000,600000,600000,600000"
+//                           (retries at ~2, 7, 17, 27, 37 min). A total
+//                           above the auto-confirm cap is never retried:
+//                           that draft stays for Vevencio to review.
+//                           Timers live only in this process — if the app
+//                           restarts, a leftover draft still needs a
+//                           manual confirm in Printful.
 //   PRINTFUL_SHIPPING       STANDARD (default), EXPRESS or OVERNIGHT.
 //   ADMIN_TOKEN             Optional. If set, GET /orders needs ?token=...
 //   DATA_FILE               Where processed orders are recorded.
@@ -66,9 +86,21 @@ const AUTO_CONFIRM = process.env.AUTO_CONFIRM !== "false";
 const AUTO_CONFIRM_MAX_TOTAL = parseFloat(
   process.env.AUTO_CONFIRM_MAX_TOTAL || String(config.autoConfirmMaxTotal)
 );
+const PRINTFUL_COSTS_TIMEOUT_MS = parseInt(
+  process.env.PRINTFUL_COSTS_TIMEOUT_MS || "60000",
+  10
+);
+const CONFIRM_RETRY_DELAYS_MS = (
+  process.env.PRINTFUL_CONFIRM_RETRY_DELAYS_MS ||
+  "120000,300000,600000,600000,600000"
+)
+  .split(",")
+  .map((s) => parseInt(s.trim(), 10))
+  .filter((n) => Number.isFinite(n) && n > 0);
 const PRINTFUL_SHIPPING =
   process.env.PRINTFUL_SHIPPING || config.printfulShipping;
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
+const PRINTFUL_WEBHOOK_SECRET = process.env.PRINTFUL_WEBHOOK_SECRET || "";
 const DATA_FILE =
   process.env.DATA_FILE || path.join(__dirname, "orders.json");
 
@@ -118,6 +150,14 @@ function recordOrder(rec) {
     // Best effort only — the App Platform log is the durable record.
     log("warn", "could not write orders file", { error: String(e) });
   }
+}
+
+// Merge new fields into an already-recorded order (used when a
+// background confirm retry later confirms a draft).
+function updateRecord(txnId, patch) {
+  const rec = processed.get(txnId);
+  if (!rec) return;
+  recordOrder({ ...rec, ...patch });
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +238,114 @@ function buildCalebEmail({ product, size, colour, paid, amountOk, recipient, txn
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Customer emails (order confirmation + shipping update)
+// ---------------------------------------------------------------------------
+
+function buildCustomerConfirmation({ product, size, paid, recipient, txnId }) {
+  const lines = [
+    `Aloha ${recipient.name || "friend"},`,
+    "",
+    "Mahalo for your order from 'A'ohe Pilikia! We received it and it is being made for you.",
+    "",
+    `Item: ${product.name}${size ? ` (${size})` : ""}`,
+    `Amount paid: $${paid.toFixed(2)} USD`,
+    `PayPal transaction: ${txnId}`,
+    "",
+    "You will get another email as soon as your order ships.",
+    "",
+    "No trouble. \u{1F919}",
+    "- Pilikia",
+    "https://aohepilikia.org/pilikia-store.html",
+  ];
+  return {
+    from: GMAIL_USER,
+    to: recipient.email,
+    subject: "Mahalo! Your 'A'ohe Pilikia order is confirmed",
+    text: lines.join("\n"),
+  };
+}
+
+function buildCustomerShipped({ recipient, shipment, items }) {
+  const lines = [
+    `Aloha ${(recipient && recipient.name) || "friend"},`,
+    "",
+    "Good news - your 'A'ohe Pilikia order has shipped!",
+    "",
+  ];
+  if (items && items.length) {
+    lines.push("In this package:");
+    for (const it of items) lines.push(`- ${it}`);
+    lines.push("");
+  }
+  if (shipment.carrier) lines.push(`Carrier: ${shipment.carrier}`);
+  if (shipment.tracking_number) lines.push(`Tracking number: ${shipment.tracking_number}`);
+  if (shipment.tracking_url) lines.push(`Track it here: ${shipment.tracking_url}`);
+  lines.push(
+    "",
+    "Tracking can take up to 48 hours to start updating.",
+    "",
+    "Mahalo for supporting 'A'ohe Pilikia. No trouble. \u{1F919}",
+    "- Pilikia",
+    "https://aohepilikia.org/pilikia-store.html"
+  );
+  return {
+    from: GMAIL_USER,
+    to: recipient.email,
+    subject: "Your 'A'ohe Pilikia order has shipped",
+    text: lines.join("\n"),
+  };
+}
+
+// Best-effort: a customer-email failure must never fail the IPN (PayPal
+// would retry and risk a duplicate fulfillment). Log and move on.
+async function emailCustomer(mailOptions, kind) {
+  if (!mailOptions.to) return null;
+  if (!calebEmailConfigured()) {
+    log("warn", "customer email skipped, Gmail not configured", { kind });
+    return null;
+  }
+  try {
+    const info = await getTransporter().sendMail(mailOptions);
+    sentEmails.push({ mailOptions, info });
+    log("info", "customer email sent", { kind, to: mailOptions.to, subject: mailOptions.subject });
+    return info;
+  } catch (e) {
+    log("error", "customer email failed", { kind, error: String(e) });
+    return null;
+  }
+}
+
+// Printful webhook: package_shipped -> email the customer tracking.
+// Payload: { type, created, retries, store, data: { shipment: {...},
+// order: { recipient: { email, name }, items: [...] } } }
+async function handlePrintfulWebhook(rawBody) {
+  let payload;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch (e) {
+    return { status: 400, body: "bad json" };
+  }
+  if (!payload || payload.type !== "package_shipped") {
+    log("info", "printful webhook ignored", { type: payload && payload.type });
+    return { status: 200, body: "ignored" };
+  }
+  const data = payload.data || {};
+  const shipment = data.shipment || {};
+  const order = data.order || {};
+  const recipient = order.recipient || {};
+  if (!recipient.email) {
+    log("warn", "package_shipped without recipient email", { order_id: order.id });
+    return { status: 200, body: "no recipient email" };
+  }
+  const items = (order.items || [])
+    .map((it) => it && (it.name || (it.product && it.product.name)))
+    .filter(Boolean);
+  await emailCustomer(buildCustomerShipped({ recipient, shipment, items }), "shipped");
+  return { status: 200, body: "shipped email sent" };
+}
+
 async function emailCaleb(mailOptions) {
   const info = await getTransporter().sendMail(mailOptions);
   sentEmails.push({ mailOptions, info });
@@ -241,8 +389,9 @@ async function printfulGetOrder(id) {
 
 // Poll until Printful has finished calculating the order's costs, so we
 // know the real total before deciding to confirm. Returns the order or
-// null on timeout (caller then leaves it as a draft).
-async function waitForCosts(orderId, timeoutMs = 60000) {
+// null on timeout (caller then leaves it as a draft, with a background
+// retry scheduled — see scheduleConfirmRetry).
+async function waitForCosts(orderId, timeoutMs = PRINTFUL_COSTS_TIMEOUT_MS) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const order = await printfulGetOrder(orderId);
@@ -317,6 +466,92 @@ function parseForm(rawBody) {
   return out;
 }
 
+// One confirm attempt: fetch the order, and confirm it only when
+// Printful's costs are ready and the total is within the auto-confirm
+// cap. Returns { confirmed, total, reason } where reason is one of
+// "confirmed", "costs_not_ready", "above_cap". Throws when the confirm
+// call itself fails (e.g. the Printful Wallet has no funds yet).
+async function confirmIfCostsReady(orderId) {
+  const order = await printfulGetOrder(orderId);
+  const total =
+    order && order.costs && typeof order.costs.total === "number"
+      ? order.costs.total
+      : null;
+  if (total === null) return { confirmed: false, total: null, reason: "costs_not_ready" };
+  if (total > AUTO_CONFIRM_MAX_TOTAL) {
+    return { confirmed: false, total, reason: "above_cap" };
+  }
+  await printful(`/orders/${orderId}/confirm`, "POST");
+  return { confirmed: true, total, reason: "confirmed" };
+}
+
+// Background retry for a draft that could not be confirmed inline:
+// Printful's costs were not ready yet, or the confirm failed (most
+// commonly the Printful Wallet was empty — topping it up in the
+// meantime lets a later attempt succeed). Retries stop as soon as the
+// order is confirmed, its total is above the cap (leave it for review),
+// or the delays run out. Only runs while the recorded outcome is
+// still "draft", so a manual confirm in Printful ends the retries.
+function scheduleConfirmRetry({ txnId, printfulOrderId }) {
+  const delays =
+    CONFIRM_RETRY_DELAYS_MS.length > 0 ? CONFIRM_RETRY_DELAYS_MS : [120000];
+  let i = 0;
+  const runAttempt = () => {
+    if (i >= delays.length) {
+      log("warn", "confirm retries exhausted, left as draft for manual confirm", {
+        txn_id: txnId,
+        printful_order_id: printfulOrderId,
+      });
+      return;
+    }
+    const delay = delays[i++];
+    setTimeout(async () => {
+      const rec = processed.get(txnId);
+      if (!rec || rec.outcome !== "draft") return;
+      try {
+        const res = await confirmIfCostsReady(printfulOrderId);
+        if (res.confirmed) {
+          updateRecord(txnId, { outcome: "confirmed", printful_total: res.total });
+          log("info", "Printful order confirmed on background retry", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            total: res.total,
+            attempt: i,
+          });
+        } else if (res.reason === "above_cap") {
+          updateRecord(txnId, { printful_total: res.total });
+          log("warn", "Printful total above auto-confirm cap, left as draft", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            total: res.total,
+            cap: AUTO_CONFIRM_MAX_TOTAL,
+          });
+        } else {
+          log("info", "Printful costs still not ready, will retry confirm", {
+            txn_id: txnId,
+            printful_order_id: printfulOrderId,
+            attempt: i,
+            attempts_left: delays.length - i,
+          });
+          runAttempt();
+        }
+      } catch (e) {
+        // Confirm failed — e.g. Printful Wallet has no funds. Keep
+        // retrying: a top-up before the next attempt can still save it.
+        log("warn", "Printful confirm retry failed, will retry", {
+          txn_id: txnId,
+          printful_order_id: printfulOrderId,
+          attempt: i,
+          attempts_left: delays.length - i,
+          error: String(e),
+        });
+        runAttempt();
+      }
+    }, delay);
+  };
+  runAttempt();
+}
+
 // ---------------------------------------------------------------------------
 // Printful fulfillment (cap only)
 // ---------------------------------------------------------------------------
@@ -368,15 +603,21 @@ async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, 
   });
 
   // Confirm, but only when it is safe: amount matched, auto-confirm is
-  // on, and Printful's total is within the cap.
+  // on, and Printful's total is within the cap. When costs are not
+  // ready yet, or the confirm fails (e.g. the Printful Wallet is
+  // empty), the order stays a draft for now and a background retry
+  // keeps trying — see scheduleConfirmRetry. A total above the cap
+  // never retries: that draft stays for Vevencio to review.
   let confirmed = false;
   let total = null;
+  let needsRetry = false;
   if (AUTO_CONFIRM && amountOk) {
     const fresh = await waitForCosts(printfulOrderId).catch((e) => {
-      log("warn", "cost check failed, leaving draft", {
+      log("warn", "cost check failed, will retry confirm in background", {
         txn_id: txnId,
         error: String(e),
       });
+      needsRetry = true;
       return null;
     });
     if (fresh && fresh.costs && typeof fresh.costs.total === "number") {
@@ -391,11 +632,12 @@ async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, 
             total,
           });
         } catch (e) {
-          log("warn", "Printful confirm failed, left as draft", {
+          log("warn", "Printful confirm failed, will retry confirm in background", {
             txn_id: txnId,
             printful_order_id: printfulOrderId,
             error: String(e),
           });
+          needsRetry = true;
         }
       } else {
         log("warn", "Printful total above auto-confirm cap, left as draft", {
@@ -405,11 +647,12 @@ async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, 
           cap: AUTO_CONFIRM_MAX_TOTAL,
         });
       }
-    } else {
-      log("warn", "costs not ready, left as draft for manual confirm", {
+    } else if (!needsRetry) {
+      log("warn", "costs not ready, left as draft, will retry confirm in background", {
         txn_id: txnId,
         printful_order_id: printfulOrderId,
       });
+      needsRetry = true;
     }
   } else if (!amountOk) {
     log("warn", "paid amount does not match store price, left as draft", {
@@ -430,6 +673,9 @@ async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, 
     printful_total: total,
     ts: new Date().toISOString(),
   });
+  if (needsRetry) {
+    scheduleConfirmRetry({ txnId, printfulOrderId });
+  }
   return { status: 200, body: confirmed ? "confirmed" : "draft" };
 }
 
@@ -628,6 +874,12 @@ async function handleIpn(rawBody) {
         expected: product.prices,
       });
     }
+    if (amountOk) {
+      await emailCustomer(
+        buildCustomerConfirmation({ product, size: found.size, paid, recipient, txnId }),
+        "confirmation"
+      );
+    }
     recordOrder({
       txn_id: txnId,
       outcome: amountOk ? "emailed_caleb" : "emailed_caleb_amount_mismatch",
@@ -650,7 +902,7 @@ async function handleIpn(rawBody) {
     });
     return { status: 500, body: "printful not configured, retry" };
   }
-  return fulfillViaPrintful({
+  const out = await fulfillViaPrintful({
     txnId,
     found,
     product,
@@ -659,6 +911,13 @@ async function handleIpn(rawBody) {
     amountOk,
     recipient,
   });
+  if (amountOk && out.status === 200) {
+    await emailCustomer(
+      buildCustomerConfirmation({ product, size: found.size, paid, recipient, txnId }),
+      "confirmation"
+    );
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -721,6 +980,26 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/printful-webhook") {
+    if (PRINTFUL_WEBHOOK_SECRET && url.searchParams.get("token") !== PRINTFUL_WEBHOOK_SECRET) {
+      return send(res, 401, { error: "unauthorized" });
+    }
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", async () => {
+      const rawBody = Buffer.concat(chunks).toString("utf8");
+      try {
+        const out = await handlePrintfulWebhook(rawBody);
+        send(res, out.status, out.body, "text/plain");
+      } catch (e) {
+        log("error", "printful webhook handler crashed", { error: String(e) });
+        send(res, 500, "error", "text/plain");
+      }
+    });
+    req.on("error", () => send(res, 500, "error", "text/plain"));
+    return;
+  }
+
   return send(res, 404, { error: "not found" });
 });
 
@@ -739,4 +1018,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, handleIpn, getSentEmails };
+module.exports = { server, handleIpn, handlePrintfulWebhook, buildCustomerConfirmation, buildCustomerShipped, getSentEmails };

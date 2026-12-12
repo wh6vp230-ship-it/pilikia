@@ -140,7 +140,8 @@ async function run() {
   check("tee IPN: recorded as emailed_caleb", rec1 && rec1.outcome === "emailed_caleb");
   check("tee IPN: Printful never called", printfulCalls === callsBeforeTee, `calls=${printfulCalls}`);
   const emails1 = getSentEmails();
-  check("tee IPN: exactly one email sent", emails1.length === 1, `got ${emails1.length}`);
+  check("tee IPN: Caleb email + customer confirmation sent", emails1.length === 2, `got ${emails1.length}`);
+  check("tee IPN: confirmation to customer", emails1[1] && emails1[1].mailOptions.to === "buyer@example.com" && emails1[1].mailOptions.subject.includes("confirmed"));
   const mail1 = emails1[0] && emails1[0].mailOptions;
   check("tee email: to Caleb", mail1 && mail1.to === "digital@blankcanvascustom.com");
   check("tee email: from Vevencio's Gmail", mail1 && mail1.from === "vevencio121881@gmail.com");
@@ -156,7 +157,7 @@ async function run() {
   // 3. Same txn_id again -> already processed, still one email.
   const r2 = await postIpn(baseIpn({}));
   check("duplicate tee IPN: 200 already processed", r2.status === 200 && r2.text === "already processed", `got ${r2.status} ${r2.text}`);
-  check("duplicate tee IPN: still one email", getSentEmails().length === 1);
+  check("duplicate tee IPN: no new emails", getSentEmails().length === 2);
   const orders2 = await getJson("/orders");
   check("duplicate tee IPN: still one record for txn", orders2.filter((o) => o.txn_id === "TEST-TEE-1").length === 1);
 
@@ -175,7 +176,7 @@ async function run() {
   check("cap IPN: recorded as confirmed with Printful order id",
     rec3 && rec3.outcome === "confirmed" && rec3.printful_order_id === 12345);
   check("cap IPN: Printful was called", printfulCalls > callsBeforeCap);
-  check("cap IPN: no email to Caleb", getSentEmails().length === 1);
+  check("cap IPN: customer confirmation only, no Caleb email", getSentEmails().length === 3 && getSentEmails()[2].mailOptions.to === "buyer@example.com");
   printfulMode = "throw";
 
   // 5. Amount-mismatch tee IPN -> still emails, flagged NEEDS REVIEW.
@@ -188,7 +189,7 @@ async function run() {
   check("mismatch tee IPN: recorded as emailed_caleb_amount_mismatch",
     rec4 && rec4.outcome === "emailed_caleb_amount_mismatch");
   check("mismatch tee IPN: Printful never called", printfulCalls === callsBeforeMismatch);
-  const mail4 = getSentEmails()[1] && getSentEmails()[1].mailOptions;
+  const mail4 = getSentEmails()[3] && getSentEmails()[3].mailOptions;
   check("mismatch email: subject starts NEEDS REVIEW —",
     mail4 && mail4.subject.startsWith("NEEDS REVIEW — "), mail4 && mail4.subject);
   check("mismatch email: body warns paid vs expected",
