@@ -29,10 +29,12 @@ process.env.PRINTFUL_API_KEY = "dummy-for-test";
 const realFetch = global.fetch;
 let printfulMode = "throw"; // "throw" | "stub"
 let printfulCalls = 0;
+let lastPrintfulPayload = null;
 
 function cannedPrintful(url, opts) {
   const method = (opts && opts.method) || "GET";
   if (method === "POST" && url.endsWith("/orders")) {
+    try { lastPrintfulPayload = JSON.parse(opts.body); } catch (e) { lastPrintfulPayload = null; }
     return { ok: true, status: 200, json: async () => ({ result: { id: 12345, costs: { calculation_status: "done", total: 40 } } }) };
   }
   if (method === "GET" && url.includes("/orders/12345")) {
@@ -59,7 +61,8 @@ global.fetch = async (url, opts) => {
   return realFetch(url, opts); // localhost calls go through for real
 };
 
-const { server, getSentEmails } = require("./server");
+const { server, getSentEmails, identifyProduct, resolvePrintfulItem } = require("./server");
+const config = require("./config");
 
 const BASE = `http://127.0.0.1:${PORT}`;
 let failures = 0;
@@ -198,6 +201,67 @@ async function run() {
   const rec7 = orders7.find((o) => o.txn_id === "TEST-TEE-4");
   check("unmapped variant IPN: recorded as unmapped_variant", rec7 && rec7.outcome === "unmapped_variant");
   check("unmapped variant IPN: no email sent", getSentEmails().length === emailsBefore8);
+
+  // 9. Colour + size (new store shape): Navy XL tee orders by catalog
+  // variant_id + print files, tiered XL price $38.
+  printfulMode = "stub";
+  const r8 = await postIpn(baseIpn({
+    txn_id: "TEST-TEE-NAVY-XL",
+    option_selection1: "Navy",
+    option_selection2: "XL",
+    mc_gross: "38.00",
+  }));
+  check("navy XL tee IPN: 200 confirmed", r8.status === 200 && r8.text === "confirmed", `got ${r8.status} ${r8.text}`);
+  const item8 = lastPrintfulPayload && lastPrintfulPayload.items[0];
+  check("navy XL tee: catalog variant_id used",
+    item8 && item8.variant_id === config.products.tee.catalogVariants.Navy.XL && !item8.sync_variant_id,
+    JSON.stringify(item8));
+  check("navy XL tee: print file + position sent",
+    item8 && item8.files && item8.files[0].type === "front" && item8.files[0].position.width === 900);
+  printfulMode = "throw";
+
+  // 10. Black hoodie (catalog) and Black cap / Navy beanie (embroidery).
+  printfulMode = "stub";
+  const r9 = await postIpn(baseIpn({
+    txn_id: "TEST-HOODIE-BLACK-M", custom: "hoodie",
+    option_selection1: "Black", option_selection2: "M", mc_gross: "50.00",
+  }));
+  check("black hoodie IPN: confirmed", r9.text === "confirmed", r9.text);
+  check("black hoodie: catalog variant + front file",
+    lastPrintfulPayload.items[0].variant_id === config.products.hoodie.catalogVariants.Black.M &&
+    lastPrintfulPayload.items[0].files[0].type === "front");
+  const r10 = await postIpn(baseIpn({
+    txn_id: "TEST-CAP-BLACK", custom: "cap",
+    option_selection1: "Black", option_selection2: "", mc_gross: "32.00",
+  }));
+  check("black cap IPN: confirmed", r10.text === "confirmed", r10.text);
+  check("black cap: catalog variant + thread colours",
+    lastPrintfulPayload.items[0].variant_id === config.products.cap.catalogVariants.Black["One size"] &&
+    Array.isArray(lastPrintfulPayload.items[0].options));
+  const r11 = await postIpn(baseIpn({
+    txn_id: "TEST-BEANIE-NAVY", custom: "beanie",
+    option_selection1: "Navy", option_selection2: "", mc_gross: "25.00",
+  }));
+  check("navy beanie IPN: confirmed", r11.text === "confirmed", r11.text);
+  check("navy beanie: catalog variant used",
+    lastPrintfulPayload.items[0].variant_id === config.products.beanie.catalogVariants.Navy["One size"]);
+  printfulMode = "throw";
+
+  // 11. Unmapped colour -> rejected, nothing ordered.
+  const callsBeforeBad = printfulCalls;
+  const r12 = await postIpn(baseIpn({
+    txn_id: "TEST-TEE-BADCOLOR",
+    option_selection1: "Polka Dot", option_selection2: "M",
+  }));
+  check("bad colour IPN: unmapped variant", r12.text === "unmapped variant", r12.text);
+  check("bad colour IPN: Printful not called", printfulCalls === callsBeforeBad);
+
+  // 12. Unit: identify/resolve shapes.
+  const oldShape = identifyProduct({ custom: "tee", option_selection1: "L" });
+  check("identify old shape defaults Black/L", oldShape.color === "Black" && oldShape.size === "L");
+  const syncItem = resolvePrintfulItem(config.products.tee, "Black", "L");
+  check("resolve Black L tee is sync variant", syncItem.sync_variant_id === 5683314891);
+  check("resolve bad colour is null", resolvePrintfulItem(config.products.tee, "Polka Dot", "M") === null);
 
   console.log(failures === 0 ? "\nALL TESTS PASSED" : `\n${failures} TEST(S) FAILED`);
   server.close();

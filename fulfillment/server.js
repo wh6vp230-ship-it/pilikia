@@ -195,13 +195,13 @@ function getSentEmails() {
 // Customer emails (order confirmation + shipping update)
 // ---------------------------------------------------------------------------
 
-function buildCustomerConfirmation({ product, size, paid, recipient, txnId }) {
+function buildCustomerConfirmation({ product, color, size, paid, recipient, txnId }) {
   const lines = [
     `Aloha ${recipient.name || "friend"},`,
     "",
     "Mahalo for your order from 'A'ohe Pilikia! We received it and it is being made for you.",
     "",
-    `Item: ${product.name}${size ? ` (${size})` : ""}`,
+    `Item: ${product.name}${[color, size].filter(Boolean).length ? ` (${[color, size].filter(Boolean).join(", ")})` : ""}`,
     `Amount paid: $${paid.toFixed(2)} USD`,
     `PayPal transaction: ${txnId}`,
     "",
@@ -360,21 +360,73 @@ function norm(s) {
     .toLowerCase();
 }
 
-// Identify the store product + size from an IPN.
+// Identify the store product + colour + size from an IPN.
 // Preferred: the "custom" field the store puts on the PayPal button
-// (the store product id, e.g. "tee"). Fallback: item_name + option_selection1.
+// (the store product id, e.g. "tee"). Fallback: item_name matching.
+// Options: new store sends on0=Colour/os0=<colour> and, for sized
+// products, on1=Size/os1=<size> (IPN: option_selection1/2). Old store
+// sent only os0: the size for tees/hoodies, the colour for cap/bottle.
+// Both shapes are accepted; missing colour falls back to the product's
+// defaultColor, missing size to "One size".
+const SIZE_VALUES = ["S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "XS"];
 function identifyProduct(fields) {
+  let productId = null;
   const custom = (fields.custom || "").trim();
   if (custom && config.products[custom]) {
-    const size = (fields.option_selection1 || "").trim() || "One size";
-    return { productId: custom, size };
-  }
-  const itemName = norm(fields.item_name);
-  for (const [id, p] of Object.entries(config.products)) {
-    if (norm(p.name) === itemName) {
-      const size = (fields.option_selection1 || "").trim() || "One size";
-      return { productId: id, size };
+    productId = custom;
+  } else {
+    const itemName = norm(fields.item_name);
+    for (const [id, p] of Object.entries(config.products)) {
+      if (norm(p.name) === itemName) { productId = id; break; }
     }
+  }
+  if (!productId) return null;
+  const product = config.products[productId];
+  const sel1 = (fields.option_selection1 || "").trim();
+  const sel2 = (fields.option_selection2 || "").trim();
+  let color = null;
+  let size = null;
+  if (sel1 && sel2) {
+    color = sel1;
+    size = sel2;
+  } else if (sel1 && SIZE_VALUES.includes(sel1.toUpperCase())) {
+    size = sel1.toUpperCase();
+  } else if (sel1) {
+    color = sel1;
+  }
+  // Canonicalise colour casing against the configured list.
+  if (color && product.colors) {
+    const match = product.colors.find((c) => norm(c) === norm(color));
+    if (match) color = match;
+  }
+  if (!color) color = product.defaultColor || null;
+  if (!size) size = "One size";
+  return { productId, color, size };
+}
+
+// Resolve colour+size to a Printful order item, or null when unmapped.
+// Sync variant first (existing Printful sync products); otherwise a
+// catalog variant_id + the product's printFiles/printOptions.
+function resolvePrintfulItem(product, color, size) {
+  const syncId =
+    product.variants &&
+    product.variants[color] &&
+    product.variants[color][size];
+  if (syncId) return { sync_variant_id: syncId, quantity: 1 };
+  const catalogId =
+    product.catalogVariants &&
+    product.catalogVariants[color] &&
+    product.catalogVariants[color][size];
+  if (catalogId && product.printFiles && product.printFiles.length) {
+    const item = {
+      variant_id: catalogId,
+      quantity: 1,
+      files: product.printFiles,
+    };
+    if (product.printOptions && product.printOptions.length) {
+      item.options = product.printOptions;
+    }
+    return item;
   }
   return null;
 }
@@ -497,13 +549,13 @@ function scheduleConfirmRetry({ txnId, printfulOrderId }) {
 // Printful fulfillment (all products)
 // ---------------------------------------------------------------------------
 
-async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, amountOk, recipient }) {
+async function fulfillViaPrintful({ txnId, found, product, printfulItem, paid, amountOk, recipient }) {
   // Create the Printful order as a DRAFT (confirm: false).
   let order;
   try {
     order = await printful("/orders", "POST", {
       recipient,
-      items: [{ sync_variant_id: syncVariantId, quantity: 1 }],
+      items: [printfulItem],
       external_id: txnId,
       shipping: PRINTFUL_SHIPPING,
       confirm: false,
@@ -539,6 +591,7 @@ async function fulfillViaPrintful({ txnId, found, product, syncVariantId, paid, 
     txn_id: txnId,
     printful_order_id: printfulOrderId,
     product: found.productId,
+    color: found.color,
     size: found.size,
     paid,
   });
@@ -714,18 +767,20 @@ async function handleIpn(rawBody) {
     return { status: 200, body: "unknown product" };
   }
   const product = config.products[found.productId];
-  const syncVariantId = product.variants[found.size];
+  const printfulItem = resolvePrintfulItem(product, found.color, found.size);
 
-  if (!syncVariantId) {
-    log("warn", "no sync variant mapped for this product/size", {
+  if (!printfulItem) {
+    log("warn", "no Printful variant mapped for this product/colour/size", {
       txn_id: txnId,
       product: found.productId,
+      color: found.color,
       size: found.size,
     });
     recordOrder({
       txn_id: txnId,
       outcome: "unmapped_variant",
       product: found.productId,
+      color: found.color,
       size: found.size,
       ts: new Date().toISOString(),
     });
@@ -782,14 +837,14 @@ async function handleIpn(rawBody) {
     txnId,
     found,
     product,
-    syncVariantId,
+    printfulItem,
     paid,
     amountOk,
     recipient,
   });
   if (amountOk && out.status === 200) {
     await emailCustomer(
-      buildCustomerConfirmation({ product, size: found.size, paid, recipient, txnId }),
+      buildCustomerConfirmation({ product, color: found.color, size: found.size, paid, recipient, txnId }),
       "confirmation"
     );
   }
@@ -893,4 +948,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, handleIpn, handlePrintfulWebhook, buildCustomerConfirmation, buildCustomerShipped, getSentEmails };
+module.exports = { server, handleIpn, handlePrintfulWebhook, buildCustomerConfirmation, buildCustomerShipped, getSentEmails, identifyProduct, resolvePrintfulItem };
