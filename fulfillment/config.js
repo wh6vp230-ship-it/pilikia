@@ -34,24 +34,17 @@ module.exports = {
   // Printful shipping method for every order: STANDARD, EXPRESS or OVERNIGHT.
   printfulShipping: "STANDARD",
 
-  // Who fulfills each store product.
-  //   "caleb"    — Blank Canvas (Caleb, digital@blankcanvascustom.com)
-  //                prints the item and ships it to the customer. The
-  //                backend emails him the order instead of touching
-  //                Printful. Decided Dec 7, 2026.
-  //   "printful" — the existing Printful flow (draft first, auto-confirm
-  //                within the safety cap). The cap and beanie stay here
-  //                because they are embroidered, which Blank Canvas does
-  //                not do; the mug and bottle are printed by Printful too.
-  calebEmail: "digital@blankcanvascustom.com",
-
+  // Who fulfills each store product. Printful handles everything
+  // (draft first, auto-confirm within the safety cap). Blank Canvas
+  // does not offer fulfillment (confirmed Dec 14, 2026), so tees and
+  // hoodies moved here from the old Caleb email route.
   fulfillBy: {
-    tee: "caleb",
-    "phd-vintage": "caleb",
-    "phd-reddirt": "caleb",
-    hoodie: "caleb",
-    "phd-vintage-hoodie": "caleb",
-    "phd-reddirt-hoodie": "caleb",
+    tee: "printful",
+    "phd-vintage": "printful",
+    "phd-reddirt": "printful",
+    hoodie: "printful",
+    "phd-vintage-hoodie": "printful",
+    "phd-reddirt-hoodie": "printful",
     cap: "printful",
     beanie: "printful",
     mug: "printful",

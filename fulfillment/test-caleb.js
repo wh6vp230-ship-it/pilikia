@@ -1,23 +1,13 @@
-// Local test for the Caleb (Blank Canvas) routing — test-caleb.js.
+// Local test for Printful routing (all products) — test-caleb.js
+// (filename kept from the old Caleb-routing era).
 //
 // Run:  node test-caleb.js        (or: npm test)
 //
-// What it proves, with NO real sends and NO real Printful calls:
-//   - a tee IPN emails Caleb (never touches Printful) and is recorded
-//     as "emailed_caleb" with the right order facts in the email;
-//   - the same txn_id twice emails only once ("already processed");
-//   - a cap IPN still takes the Printful path (stubbed endpoints);
-//   - an amount-mismatch tee IPN still emails, flagged NEEDS REVIEW;
-//   - missing-address / unknown-product / unmapped-variant IPNs send
-//     nothing and are recorded as before.
-// Exit code 0 = all tests passed, non-zero = something failed.
-//
-// How it works: global fetch is stubbed BEFORE server.js is loaded, so
-// PayPal verification always answers VERIFIED and any Printful call
-// throws (proving the Caleb path never touches Printful) — except in
-// the cap test, where Printful endpoints answer with canned JSON.
-// Nodemailer runs on its JSON transport (GMAIL_TRANSPORT=json), so no
-// real email is ever sent; sent mail is captured via server.getSentEmails().
+// Proves, with NO real sends and NO real Printful calls (stubbed):
+//   - tee and cap IPNs take the Printful path and confirm;
+//   - duplicate txn_id orders only once;
+//   - amount-mismatch IPN stays a draft, never confirms;
+//   - missing-address / unknown / unmapped IPNs send nothing.
 
 "use strict";
 
@@ -126,38 +116,28 @@ async function run() {
 
   // 1. Status page reports both routes.
   const status = await getJson("/");
-  check("status: caleb_email_configured is true", status.caleb_email_configured === true);
-  check("status: caleb_email is Blank Canvas", status.caleb_email === "digital@blankcanvascustom.com");
-  check("status: tee routes to caleb", status.fulfillment && status.fulfillment.tee === "caleb");
+  check("status: gmail_configured is true", status.gmail_configured === true);
+  check("status: tee routes to printful", status.fulfillment && status.fulfillment.tee === "printful");
+  check("status: hoodie routes to printful", status.fulfillment && status.fulfillment.hoodie === "printful");
   check("status: cap routes to printful", status.fulfillment && status.fulfillment.cap === "printful");
 
-  // 2. Tee IPN -> emailed to Caleb, never touches Printful.
+  // 2. Tee IPN -> Printful path (stubbed), customer confirmation only.
+  printfulMode = "stub";
   const callsBeforeTee = printfulCalls;
   const r1 = await postIpn(baseIpn({}));
-  check("tee IPN: 200 emailed_caleb", r1.status === 200 && r1.text === "emailed_caleb", `got ${r1.status} ${r1.text}`);
+  check("tee IPN: 200 confirmed", r1.status === 200 && r1.text === "confirmed", `got ${r1.status} ${r1.text}`);
   const orders1 = await getJson("/orders");
   const rec1 = orders1.find((o) => o.txn_id === "TEST-TEE-1");
-  check("tee IPN: recorded as emailed_caleb", rec1 && rec1.outcome === "emailed_caleb");
-  check("tee IPN: Printful never called", printfulCalls === callsBeforeTee, `calls=${printfulCalls}`);
+  check("tee IPN: recorded as confirmed", rec1 && rec1.outcome === "confirmed" && rec1.printful_order_id === 12345);
+  check("tee IPN: Printful was called", printfulCalls > callsBeforeTee);
   const emails1 = getSentEmails();
-  check("tee IPN: Caleb email + customer confirmation sent", emails1.length === 2, `got ${emails1.length}`);
-  check("tee IPN: confirmation to customer", emails1[1] && emails1[1].mailOptions.to === "buyer@example.com" && emails1[1].mailOptions.subject.includes("confirmed"));
-  const mail1 = emails1[0] && emails1[0].mailOptions;
-  check("tee email: to Caleb", mail1 && mail1.to === "digital@blankcanvascustom.com");
-  check("tee email: from Vevencio's Gmail", mail1 && mail1.from === "vevencio121881@gmail.com");
-  check("tee email: subject has product, size, txn", mail1 && mail1.subject.includes("Unisex T-Shirt") && mail1.subject.includes("L") && mail1.subject.includes("TEST-TEE-1"), mail1 && mail1.subject);
-  check("tee email: no NEEDS REVIEW flag", mail1 && !mail1.subject.startsWith("NEEDS REVIEW"));
-  check("tee email: body has customer + address + amount",
-    mail1 && mail1.text.includes("Test Customer") && mail1.text.includes("123 Test St") &&
-    mail1.text.includes("Wahiawa") && mail1.text.includes("96786") &&
-    mail1.text.includes("28.00") && mail1.text.includes("buyer@example.com") &&
-    mail1.text.includes("print and ship"),
-    mail1 && mail1.text.slice(0, 200));
+  check("tee IPN: customer confirmation only", emails1.length === 1 && emails1[0].mailOptions.to === "buyer@example.com", `got ${emails1.length}`);
+  printfulMode = "throw";
 
   // 3. Same txn_id again -> already processed, still one email.
   const r2 = await postIpn(baseIpn({}));
   check("duplicate tee IPN: 200 already processed", r2.status === 200 && r2.text === "already processed", `got ${r2.status} ${r2.text}`);
-  check("duplicate tee IPN: no new emails", getSentEmails().length === 2);
+  check("duplicate tee IPN: no new emails", getSentEmails().length === 1);
   const orders2 = await getJson("/orders");
   check("duplicate tee IPN: still one record for txn", orders2.filter((o) => o.txn_id === "TEST-TEE-1").length === 1);
 
@@ -176,24 +156,19 @@ async function run() {
   check("cap IPN: recorded as confirmed with Printful order id",
     rec3 && rec3.outcome === "confirmed" && rec3.printful_order_id === 12345);
   check("cap IPN: Printful was called", printfulCalls > callsBeforeCap);
-  check("cap IPN: customer confirmation only, no Caleb email", getSentEmails().length === 3 && getSentEmails()[2].mailOptions.to === "buyer@example.com");
+  check("cap IPN: customer confirmation only", getSentEmails().length === 2 && getSentEmails()[1].mailOptions.to === "buyer@example.com");
   printfulMode = "throw";
 
-  // 5. Amount-mismatch tee IPN -> still emails, flagged NEEDS REVIEW.
-  const callsBeforeMismatch = printfulCalls;
+  // 5. Amount-mismatch tee IPN -> Printful draft, never confirmed.
+  printfulMode = "stub";
+  const emailsBeforeMismatch = getSentEmails().length;
   const r4 = await postIpn(baseIpn({ txn_id: "TEST-TEE-2", mc_gross: "10.00" }));
-  check("mismatch tee IPN: 200 emailed_caleb_amount_mismatch",
-    r4.status === 200 && r4.text === "emailed_caleb_amount_mismatch", `got ${r4.status} ${r4.text}`);
+  check("mismatch tee IPN: 200 draft", r4.status === 200 && r4.text === "draft", `got ${r4.status} ${r4.text}`);
   const orders4 = await getJson("/orders");
   const rec4 = orders4.find((o) => o.txn_id === "TEST-TEE-2");
-  check("mismatch tee IPN: recorded as emailed_caleb_amount_mismatch",
-    rec4 && rec4.outcome === "emailed_caleb_amount_mismatch");
-  check("mismatch tee IPN: Printful never called", printfulCalls === callsBeforeMismatch);
-  const mail4 = getSentEmails()[3] && getSentEmails()[3].mailOptions;
-  check("mismatch email: subject starts NEEDS REVIEW —",
-    mail4 && mail4.subject.startsWith("NEEDS REVIEW — "), mail4 && mail4.subject);
-  check("mismatch email: body warns paid vs expected",
-    mail4 && mail4.text.includes("WARNING") && mail4.text.includes("10.00") && mail4.text.includes("28.00"));
+  check("mismatch tee IPN: recorded as draft", rec4 && rec4.outcome === "draft");
+  check("mismatch tee IPN: no customer confirmation", getSentEmails().length === emailsBeforeMismatch);
+  printfulMode = "throw";
 
   // 6. Missing-address tee IPN -> no email, recorded missing_address.
   const emailsBefore6 = getSentEmails().length;
