@@ -38,6 +38,7 @@ module.exports = {
     "beanie": "printful",
     "mug": "printful",
     "bottle": "printful",
+    "phd-sticker-5x3": "printful",
   },
   products: {
     "tee": {
@@ -131,6 +132,15 @@ module.exports = {
       variants: {"Black": {"One size": 5705769954}, "White": {"One size": 5705769955}},
       catalogVariants: {},
       printFiles: [],
+    },
+    "phd-sticker-5x3": {
+      name: "PHD Poor Hungry and Determined Sticker",
+      prices: [15.0],
+      defaultColor: "Satin",
+      colors: ["Satin"],
+      variants: {},
+      catalogVariants: {"Satin": {"One size": 24967}},
+      printFiles: [{"type": "default", "url": "https://aohepilikia.org/phd-sticker-printful.png"}],
     },
   },
 };
