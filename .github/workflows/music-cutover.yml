@@ -1,0 +1,57 @@
+name: Music cutover (one-off)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cutover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update store Listen links and replace old music page with redirect
+        run: |
+          set -euo pipefail
+          old_count=$(grep -o -F '../pilikia-music.html' pilikia-store.html | wc -l)
+          echo "Old store music links: $old_count"
+          test "$old_count" -eq 5
+          phd_before=$(grep -o -i 'phd' pilikia-store.html | wc -l)
+          test -f phd-sticker-printful.png
+          test -f fulfillment/config.js
+          perl -0pi -e 's{\Q../pilikia-music.html\E}{https://music.aohepilikia.org/}g' pilikia-store.html
+          if grep -q -F '../pilikia-music.html' pilikia-store.html; then echo 'Old link remains'; exit 1; fi
+          new_count=$(grep -o -F 'https://music.aohepilikia.org/' pilikia-store.html | wc -l)
+          echo "New store music links: $new_count"
+          test "$new_count" -ge 5
+          phd_after=$(grep -o -i 'phd' pilikia-store.html | wc -l)
+          test "$phd_before" -eq "$phd_after"
+          cat > pilikia-music.html <<'HTML'
+          <!doctype html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>‘A‘ohe Pilikia Music &amp; Games</title>
+          <link rel="canonical" href="https://music.aohepilikia.org/">
+          <meta http-equiv="refresh" content="0; url=https://music.aohepilikia.org/">
+          <script>window.location.replace("https://music.aohepilikia.org/");</script>
+          </head>
+          <body>
+          <p>‘A‘ohe Pilikia Music &amp; Games has moved to <a href="https://music.aohepilikia.org/">music.aohepilikia.org</a>.</p>
+          </body>
+          </html>
+          HTML
+          git rm -q .github/workflows/music-cutover.yml
+          git add pilikia-store.html pilikia-music.html
+          echo 'Changed files:'
+          git diff --cached --name-only
+          test "$(git diff --cached --name-only | sort | tr '\n' ' ')" = ".github/workflows/music-cutover.yml pilikia-music.html pilikia-store.html "
+          git diff --cached --stat
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Cut over music links to music.aohepilikia.org'
+          git push origin HEAD:main
